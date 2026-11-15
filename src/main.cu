@@ -1,14 +1,15 @@
-#include "ide_support.h"
-
-#include <iostream>
-
-__global__ void hello() {
-    printf("Hello from thread %d\n", threadIdx.x);
-}
+#include "ide_support.cuh"
+#include "cuda_utils.cuh"
 
 int main() {
-    hello<<<1, 3>>>();
-    cudaDeviceSynchronize();
+    printDeviceInfo();
 
-    return 0;
+    std::vector<float> h(1 << 20, 1.0f);
+    DeviceBuffer<float> d;
+
+    GpuTimer t;
+    t.start();
+    d.copyFromHost(h);
+    std::printf("H2D 4 MB: %.3f ms\n", t.stop());
+    return 0;   // d frees itself here - no cudaFree needed
 }
