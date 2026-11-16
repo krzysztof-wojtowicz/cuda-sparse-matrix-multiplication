@@ -1,5 +1,6 @@
 #include "ide_support.cuh"
 #include "cuda_utils.cuh"
+#include "formats.h"
 
 int main() {
     printDeviceInfo();

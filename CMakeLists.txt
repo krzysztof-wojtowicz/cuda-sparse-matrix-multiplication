@@ -22,7 +22,9 @@ find_package(CUDAToolkit REQUIRED)
 # ---------------------------------------------------------------------------
 add_executable(sparse_mm
         src/main.cu
-        include/ide_support.h
+        include/ide_support.cuh
+        include/cuda_utils.cuh
+        include/formats.h
 )
 
 target_include_directories(sparse_mm PRIVATE
