@@ -39,3 +39,20 @@ target_link_libraries(sparse_mm PRIVATE
         CUDA::cudart
         CUDA::cusparse
 )
+
+# ---------------------------------------------------------------------------
+# Tests (host-only, no GPU needed): ./build/sparse_mm_tests  or  ctest --test-dir build
+# Sources are listed directly (compiled twice) to keep the main target untouched.
+# ---------------------------------------------------------------------------
+add_executable(sparse_mm_tests
+        tests/test_formats.cpp
+        src/conversions.cpp
+        src/generators.cpp
+)
+
+target_include_directories(sparse_mm_tests PRIVATE
+        ${CMAKE_SOURCE_DIR}/include
+)
+
+enable_testing()
+add_test(NAME formats COMMAND sparse_mm_tests)
