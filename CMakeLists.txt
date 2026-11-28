@@ -25,6 +25,8 @@ add_executable(sparse_mm
         include/ide_support.cuh
         include/cuda_utils.cuh
         include/formats.h
+        include/conversions.h
+        src/conversions.cpp
 )
 
 target_include_directories(sparse_mm PRIVATE

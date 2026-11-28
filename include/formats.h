@@ -15,6 +15,8 @@ struct CooMatrix {
     [[nodiscard]] size_t bytes() const {
         return rowIdx.size() * sizeof(int) + colIdx.size() * sizeof(int) + vals.size() * sizeof(float);
     }
+
+    CooMatrix(const int rows, const int cols) : rows(rows), cols(cols) {}
 };
 
 /// Holds sparse matrix in the CSR format (compressed sparse row)
@@ -31,6 +33,8 @@ struct CsrMatrix {
     [[nodiscard]] size_t bytes() const {
         return rowPtr.size() * sizeof(int) + colIdx.size() * sizeof(int) + vals.size() * sizeof(float);
     }
+
+    CsrMatrix(const int rows, const int cols) : rows(rows), cols(cols) {}
 };
 
 /// Holds sparse matrix in the CSC format (compressed sparse column)
@@ -47,4 +51,6 @@ struct CscMatrix {
     [[nodiscard]] size_t bytes() const {
         return colPtr.size() * sizeof(int) + rowIdx.size() * sizeof(int) + vals.size() * sizeof(float);
     }
+
+    CscMatrix(const int rows, const int cols) : rows(rows), cols(cols) {}
 };
