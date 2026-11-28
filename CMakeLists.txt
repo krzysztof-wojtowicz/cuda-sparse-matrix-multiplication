@@ -27,6 +27,8 @@ add_executable(sparse_mm
         include/formats.h
         include/conversions.h
         src/conversions.cpp
+        include/generators.h
+        src/generators.cpp
 )
 
 target_include_directories(sparse_mm PRIVATE
