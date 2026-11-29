@@ -30,3 +30,21 @@ void spmvCsr(const CsrMatrix &a, const std::vector<float> &x, std::vector<float>
 /// CSC: for each column j, scatter vals[k] * x[j] into y[rowIdx[k]].
 /// The function zeroes y itself first (scatter-style, like the GPU atomic version).
 void spmvCsc(const CscMatrix &a, const std::vector<float> &x, std::vector<float> &y);
+
+// ---------------------------------------------------------------------------
+// SpGEMM: C = A * B
+//   A is m x k, B is k x n, C is m x n, in the same format as the inputs.
+//   C is returned by value - its nnz is unknown before the multiplication.
+//   C satisfies the format invariant (isValid holds). Entries that sum to
+//   exactly 0.0f are kept (same as cuSPARSE).
+//   Throws std::invalid_argument if a.cols != b.rows or nnz(C) > INT_MAX.
+// ---------------------------------------------------------------------------
+
+/// CSR: Gustavson's algorithm, row by row, C(i,:) = sum of A(i,k) * B(k,:).
+CsrMatrix spgemmCsr(const CsrMatrix &a, const CsrMatrix &b);
+
+/// CSC: column by column, C(:,j) = sum of A(:,k) * B(k,j).
+CscMatrix spgemmCsc(const CscMatrix &a, const CscMatrix &b);
+
+/// COO: row by row like CSR; rows of B are found by binary search in b.rowIdx.
+CooMatrix spgemmCoo(const CooMatrix &a, const CooMatrix &b);
