@@ -33,6 +33,8 @@ add_library(sparse_mm_core STATIC
         src/generators.cpp
         include/cpu_reference.h
         src/cpu_reference.cpp
+        include/spmv_kernels.cuh
+        src/spmv_kernels.cu
 )
 
 # PUBLIC: anything linking sparse_mm_core also gets the include path and CUDA libraries
@@ -69,6 +71,7 @@ add_executable(sparse_mm_tests
         tests/test_formats.cpp
         tests/test_generators.cpp
         tests/test_cpu_reference.cpp
+        tests/test_spmv_gpu.cu
 )
 
 target_link_libraries(sparse_mm_tests PRIVATE
@@ -80,5 +83,6 @@ target_link_libraries(sparse_mm_tests PRIVATE
 enable_testing()
 add_test(NAME formats       COMMAND sparse_mm_tests formats/)
 add_test(NAME generators    COMMAND sparse_mm_tests generators/)
-add_test(NAME cpu_reference COMMAND sparse_mm_tests spmv/)
-add_test(NAME spgemm        COMMAND sparse_mm_tests spgemm/)
+add_test(NAME spmv_cpu      COMMAND sparse_mm_tests spmv/)
+add_test(NAME spgemm_gpu    COMMAND sparse_mm_tests spgemm/)
+add_test(NAME spmv_gpu      COMMAND sparse_mm_tests spmv_gpu/)
