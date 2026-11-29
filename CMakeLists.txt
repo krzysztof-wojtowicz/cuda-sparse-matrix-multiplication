@@ -18,10 +18,11 @@ set(CMAKE_CUDA_ARCHITECTURES native)
 find_package(CUDAToolkit REQUIRED)
 
 # ---------------------------------------------------------------------------
-# Main executable
+# Core library: all project code except main(). Compiled once and linked into
+# both the application and the tests, so every source file is listed only here.
+# Headers are listed too, only so that IDEs show them as part of the project.
 # ---------------------------------------------------------------------------
-add_executable(sparse_mm
-        src/main.cu
+add_library(sparse_mm_core STATIC
         include/ide_support.cuh
         include/cuda_utils.cuh
         include/device_formats.cuh
@@ -34,28 +35,49 @@ add_executable(sparse_mm
         src/cpu_reference.cpp
 )
 
-target_include_directories(sparse_mm PRIVATE
+# PUBLIC: anything linking sparse_mm_core also gets the include path and CUDA libraries
+target_include_directories(sparse_mm_core PUBLIC
         ${CMAKE_SOURCE_DIR}/include
 )
 
-target_link_libraries(sparse_mm PRIVATE
+target_link_libraries(sparse_mm_core PUBLIC
         CUDA::cudart
         CUDA::cusparse
 )
 
 # ---------------------------------------------------------------------------
-# Tests (host-only, no GPU needed): ./build/sparse_mm_tests  or  ctest --test-dir build
-# Sources are listed directly (compiled twice) to keep the main target untouched.
+# Main executable
+# ---------------------------------------------------------------------------
+add_executable(sparse_mm
+        src/main.cu
+)
+
+target_link_libraries(sparse_mm PRIVATE
+        sparse_mm_core
+)
+
+# ---------------------------------------------------------------------------
+# Tests: ./build/sparse_mm_tests [filter]  or  ctest --test-dir build
+# Test files are compiled into the executable directly (not into a library):
+# the linker would drop them from a static library, because nothing references
+# them - they register themselves through static objects (see test_framework.h).
 # ---------------------------------------------------------------------------
 add_executable(sparse_mm_tests
+        tests/test_framework.h
+        tests/test_helpers.h
+        tests/test_main.cpp
         tests/test_formats.cpp
-        src/conversions.cpp
-        src/generators.cpp
+        tests/test_generators.cpp
+        tests/test_cpu_reference.cpp
 )
 
-target_include_directories(sparse_mm_tests PRIVATE
-        ${CMAKE_SOURCE_DIR}/include
+target_link_libraries(sparse_mm_tests PRIVATE
+        sparse_mm_core
 )
 
+# One ctest entry per suite (the argument is the runner's name filter),
+# so ctest output shows which module is broken
 enable_testing()
-add_test(NAME formats COMMAND sparse_mm_tests)
+add_test(NAME formats       COMMAND sparse_mm_tests formats/)
+add_test(NAME generators    COMMAND sparse_mm_tests generators/)
+add_test(NAME cpu_reference COMMAND sparse_mm_tests spmv/)
