@@ -30,6 +30,8 @@ add_executable(sparse_mm
         src/conversions.cpp
         include/generators.h
         src/generators.cpp
+        include/cpu_reference.h
+        src/cpu_reference.cpp
 )
 
 target_include_directories(sparse_mm PRIVATE
