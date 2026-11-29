@@ -61,7 +61,7 @@ void test4x4() {
                                   {5, 1, 8, 3, 6, 2});
     CHECK(isValid(coo));
 
-    const CsrMatrix csr = coo2Csr(coo);
+    const CsrMatrix csr = coo2csr(coo);
     CHECK(isValid(csr));
     CHECK(csr.rows == 4 && csr.cols == 4);
     CHECK((csr.rowPtr == std::vector<int>{0, 2, 3, 4, 6}));
@@ -69,7 +69,7 @@ void test4x4() {
     CHECK((csr.vals == std::vector<float>{5, 1, 8, 3, 6, 2}));
 
     // CSC groups by column: col0 {(0,5)}, col1 {(1,8),(3,6)}, col2 {(2,3)}, col3 {(0,1),(3,2)}
-    const CscMatrix csc = coo2Csc(coo);
+    const CscMatrix csc = coo2csc(coo);
     CHECK(isValid(csc));
     CHECK(csc.rows == 4 && csc.cols == 4);
     CHECK((csc.colPtr == std::vector<int>{0, 1, 3, 4, 6}));
@@ -85,13 +85,13 @@ void test4x4() {
 void testEmptyRowAndColumn() {
     const CooMatrix coo = makeCoo(3, 3, {0, 2}, {2, 0}, {4, 7});
 
-    const CsrMatrix csr = coo2Csr(coo);
+    const CsrMatrix csr = coo2csr(coo);
     CHECK(isValid(csr));
     CHECK((csr.rowPtr == std::vector<int>{0, 1, 1, 2}));
     CHECK((csr.colIdx == std::vector<int>{2, 0}));
     CHECK((csr.vals == std::vector<float>{4, 7}));
 
-    const CscMatrix csc = coo2Csc(coo);
+    const CscMatrix csc = coo2csc(coo);
     CHECK(isValid(csc));
     CHECK((csc.colPtr == std::vector<int>{0, 1, 1, 2}));
     CHECK((csc.rowIdx == std::vector<int>{2, 0}));
@@ -104,11 +104,11 @@ void testEmptyRowAndColumn() {
 void testNonSquare() {
     const CooMatrix coo = makeCoo(2, 3, {0, 0, 1}, {1, 2, 0}, {1, 2, 3});
 
-    const CsrMatrix csr = coo2Csr(coo);
+    const CsrMatrix csr = coo2csr(coo);
     CHECK(isValid(csr));
     CHECK((csr.rowPtr == std::vector<int>{0, 2, 3}));
 
-    const CscMatrix csc = coo2Csc(coo);
+    const CscMatrix csc = coo2csc(coo);
     CHECK(isValid(csc));
     CHECK((csc.colPtr == std::vector<int>{0, 1, 2, 3}));
     CHECK((csc.rowIdx == std::vector<int>{1, 0, 0}));
@@ -157,8 +157,8 @@ void testRandomGenerator() {
     CHECK(m.colIdx != generateRandomCoo(rows, cols, d, 43).colIdx);
 
     // generated matrix survives both conversions
-    CHECK(isValid(coo2Csr(m)));
-    CHECK(isValid(coo2Csc(m)));
+    CHECK(isValid(coo2csr(m)));
+    CHECK(isValid(coo2csc(m)));
 
     CHECK_THROWS(generateRandomCoo(0, 10, 0.5, 1));
     CHECK_THROWS(generateRandomCoo(10, 10, 1.5, 1));
@@ -188,8 +188,8 @@ void testBandedGenerator() {
     const double expected = 0.3 * (5000.0 * 21 - 10 * 11);
     CHECK(std::fabs(m.nnz() - expected) < 5.0 * std::sqrt(expected));
 
-    CHECK(isValid(coo2Csr(m)));
-    CHECK(isValid(coo2Csc(m)));
+    CHECK(isValid(coo2csr(m)));
+    CHECK(isValid(coo2csc(m)));
 
     CHECK_THROWS(generateBandedCoo(0, 1, 0.5, 1));
     CHECK_THROWS(generateBandedCoo(10, -1, 0.5, 1));

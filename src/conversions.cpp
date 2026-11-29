@@ -3,7 +3,7 @@
 
 #include <vector>
 
-CsrMatrix coo2Csr(const CooMatrix &coo) {
+CsrMatrix coo2csr(const CooMatrix &coo) {
     CsrMatrix csr(coo.rows, coo.cols);
 
     // copy the colIdx and vals, they are already sorted in COO
@@ -26,7 +26,7 @@ CsrMatrix coo2Csr(const CooMatrix &coo) {
     return csr;
 }
 
-CscMatrix coo2Csc(const CooMatrix &coo) {
+CscMatrix coo2csc(const CooMatrix &coo) {
     CscMatrix csc(coo.rows, coo.cols);
 
     // resize colPtr to cols + 1 size
