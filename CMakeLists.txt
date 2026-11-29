@@ -24,6 +24,7 @@ add_executable(sparse_mm
         src/main.cu
         include/ide_support.cuh
         include/cuda_utils.cuh
+        include/device_formats.cuh
         include/formats.h
         include/conversions.h
         src/conversions.cpp
