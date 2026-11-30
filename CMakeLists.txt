@@ -1,4 +1,24 @@
 cmake_minimum_required(VERSION 3.22)
+
+# ---------------------------------------------------------------------------
+# Target GPU architecture
+# Must be set BEFORE project(): project(... CUDA) fills in nvcc's default
+# (sm_52) when the variable is undefined, so a check placed after it would
+# never fire. A value from the command line always wins, e.g.
+#   -DCMAKE_CUDA_ARCHITECTURES=75   (Tesla T4, Turing)
+#   -DCMAKE_CUDA_ARCHITECTURES=61   (GTX 1060, Pascal)
+# 'native' (auto-detect the installed GPU) exists only since CMake 3.24.
+# ---------------------------------------------------------------------------
+if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
+    if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.24)
+        set(CMAKE_CUDA_ARCHITECTURES native)
+    else()
+        message(FATAL_ERROR
+                "CMake < 3.24 cannot auto-detect the GPU. "
+                "Pass -DCMAKE_CUDA_ARCHITECTURES=<cc>, e.g. 75 for Tesla T4.")
+    endif()
+endif()
+
 project(SparseMM LANGUAGES CXX CUDA)
 
 # ---------------------------------------------------------------------------
@@ -8,13 +28,6 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CUDA_STANDARD 17)
 set(CMAKE_CUDA_STANDARD_REQUIRED ON)
-
-# ---------------------------------------------------------------------------
-# Target GPU architecture
-# ---------------------------------------------------------------------------
-if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
-    set(CMAKE_CUDA_ARCHITECTURES native)
-endif()
 
 # Locates the CUDA Toolkit and provides imported targets such as CUDA::cusparse
 find_package(CUDAToolkit REQUIRED)

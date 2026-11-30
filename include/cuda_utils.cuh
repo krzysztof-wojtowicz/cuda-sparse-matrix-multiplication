@@ -225,4 +225,19 @@ inline void printDeviceInfo() {
     std::printf("  Global memory: %.2f GB, shared memory/block: %zu KB\n",
                 prop.totalGlobalMem / 1e9, prop.sharedMemPerBlock / 1024);
     std::printf("  Theoretical memory bandwidth: %.1f GB/s\n", bandwidthGBs);
+
+    // Two different versions, often confused:
+    //  - runtime: the CUDA Toolkit this program was built and linked with
+    //    (libcudart, matches `nvcc --version`),
+    //  - driver: the highest CUDA version the installed driver supports
+    //    (the "CUDA Version" shown by nvidia-smi).
+    // The driver is backward compatible, so it must be >= runtime.
+    // Both are encoded as 1000 * major + 10 * minor (e.g. 12060 -> 12.6).
+    int runtimeVersion = 0;
+    int driverVersion = 0;
+    CUDA_CHECK(cudaRuntimeGetVersion(&runtimeVersion));
+    CUDA_CHECK(cudaDriverGetVersion(&driverVersion));
+    std::printf("  CUDA runtime: %d.%d, driver supports up to: %d.%d\n",
+                runtimeVersion / 1000, (runtimeVersion % 1000) / 10,
+                driverVersion / 1000, (driverVersion % 1000) / 10);
 }
