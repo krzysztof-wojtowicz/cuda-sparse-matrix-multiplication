@@ -12,7 +12,9 @@ set(CMAKE_CUDA_STANDARD_REQUIRED ON)
 # ---------------------------------------------------------------------------
 # Target GPU architecture
 # ---------------------------------------------------------------------------
-set(CMAKE_CUDA_ARCHITECTURES native)
+if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
+    set(CMAKE_CUDA_ARCHITECTURES native)
+endif()
 
 # Locates the CUDA Toolkit and provides imported targets such as CUDA::cusparse
 find_package(CUDAToolkit REQUIRED)
