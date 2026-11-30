@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <vector>
 
 /// Holds sparse matrix in the COO format (coordinate list)

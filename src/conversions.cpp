@@ -2,6 +2,7 @@
 #include "formats.h"
 
 #include <vector>
+#include <cstddef>
 
 CsrMatrix coo2csr(const CooMatrix &coo) {
     CsrMatrix csr(coo.rows, coo.cols);
