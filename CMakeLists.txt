@@ -56,6 +56,8 @@ add_library(sparse_mm_core STATIC
         src/spgemm_kernels.cu
         include/cusparse_wrappers.cuh
         src/cusparse_wrappers.cu
+        include/benchmark.cuh
+        src/benchmark.cu
 )
 
 # PUBLIC: anything linking sparse_mm_core also gets the include path and CUDA libraries
