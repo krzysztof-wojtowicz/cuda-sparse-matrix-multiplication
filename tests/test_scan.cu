@@ -8,7 +8,7 @@
 
 namespace {
 
-/// Scans `in` on the GPU and compares the result and the total with a CPU scan.
+/// Scans `in` on the GPU and compares the result and the returned total with a CPU scan.
 void checkScan(const std::vector<int> &in) {
     std::vector<int> expected(in.size());
     int sum = 0;
@@ -28,13 +28,10 @@ void checkScan(const std::vector<int> &in) {
 
 } // namespace
 
-// Blelloch's example: (3 1 7 0 4 1 6 3) -> (0 3 4 11 11 15 16 22), total 25
-TEST(scan, blelloch_example) {
+// Blelloch's example: (3 1 7 0 4 1 6 3) -> (0 3 4 11 11 15 16 22), total 25.
+// Empty input must not launch anything.
+TEST(scan, small) {
     checkScan({3, 1, 7, 0, 4, 1, 6, 3});
-}
-
-// n = 0 must not launch anything
-TEST(scan, empty) {
     checkScan({});
 }
 
