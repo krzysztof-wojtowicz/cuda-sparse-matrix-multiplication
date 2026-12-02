@@ -17,7 +17,7 @@ constexpr cusparseIndexBase_t kIndexBase = CUSPARSE_INDEX_BASE_ZERO;
 constexpr cudaDataType kValueType = CUDA_R_32F;  // also the compute type
 constexpr cusparseOperation_t kNoTranspose = CUSPARSE_OPERATION_NON_TRANSPOSE;
 
-// y = alpha * A * x + beta * y (host pointers - default pointer mode).
+// y = alpha * A * x + beta * y; scalars on the host (default pointer mode).
 constexpr float kAlpha = 1.0f;
 constexpr float kBeta = 0.0f;
 
@@ -47,7 +47,7 @@ cusparseConstSpMatDescr_t makeCsrDescr(const CsrView m) {
     return d;
 }
 
-// Owns the descriptors of one SpGEMM call, frees them on any exit (also on throw).
+// Owns the descriptors of one SpGEMM call; frees them on any exit (also on throw).
 struct SpgemmObjects {
     cusparseConstSpMatDescr_t a = nullptr, b = nullptr;
     cusparseSpMatDescr_t c = nullptr;
@@ -66,12 +66,12 @@ struct SpgemmObjects {
 };
 
 // ---------------------------------------------------------------------------
-// CSR SpGEMM on views (used by all three formats)
-// ---------------------------------------------------------------------------
+// CSR SpGEMM on views (used by all three formats).
 // nnz(C) is unknown up front, so the library works in phases:
 //   1. workEstimation: query buffer1 size, allocate, call again
 //   2. compute:        query buffer2 size, allocate, call again
 //   3. read nnz(C), allocate C, copy the result into it
+// ---------------------------------------------------------------------------
 DeviceCsrMatrix spgemmCsr(const cusparseHandle_t handle, const CsrView a, const CsrView b,
                           CusparseSpgemmTimings *timings) {
     // Pointer to one field of timings, or nullptr when not timing
@@ -81,7 +81,7 @@ DeviceCsrMatrix spgemmCsr(const cusparseHandle_t handle, const CsrView a, const 
 
     DeviceCsrMatrix c(a.rows, b.cols);
 
-    // No products: C is empty. The library is not called (null arrays).
+    // No products: empty C, library not called (it may reject null arrays).
     if (a.nnz == 0 || b.nnz == 0) {
         c.rowPtr.allocate(a.rows + 1);
         c.rowPtr.setZero();
@@ -92,7 +92,7 @@ DeviceCsrMatrix spgemmCsr(const cusparseHandle_t handle, const CsrView a, const 
     timed(stage(&CusparseSpgemmTimings::descriptorMs), [&] {
         obj.a = makeCsrDescr(a);
         obj.b = makeCsrDescr(b);
-        // C has no arrays yet - they are allocated once nnz(C) is known.
+        // C gets its arrays once nnz(C) is known
         CUSPARSE_CHECK(cusparseCreateCsr(&obj.c, a.rows, b.cols, 0, nullptr, nullptr, nullptr,
                                          kIndexType, kIndexType, kIndexBase, kValueType));
         CUSPARSE_CHECK(cusparseSpGEMM_createDescr(&obj.op));
@@ -149,9 +149,9 @@ DeviceCsrMatrix spgemmCsr(const cusparseHandle_t handle, const CsrView a, const 
 
 } // namespace
 
-// ===========================================================================
+// ---------------------------------------------------------------------------
 // SpMV
-// ===========================================================================
+// ---------------------------------------------------------------------------
 
 CusparseSpmv::CusparseSpmv(const CusparseHandle &handle, const DeviceCsrMatrix &a,
                            const DeviceBuffer<float> &x, DeviceBuffer<float> &y)
@@ -223,9 +223,9 @@ void CusparseSpmv::run() {
                                 CUSPARSE_SPMV_ALG_DEFAULT, workspace_.data()));
 }
 
-// ===========================================================================
+// ---------------------------------------------------------------------------
 // SpGEMM
-// ===========================================================================
+// ---------------------------------------------------------------------------
 
 DeviceCsrMatrix spgemmCsrCusparse(const CusparseHandle &handle, const DeviceCsrMatrix &a,
                                   const DeviceCsrMatrix &b, CusparseSpgemmTimings *timings) {
@@ -233,8 +233,8 @@ DeviceCsrMatrix spgemmCsrCusparse(const CusparseHandle &handle, const DeviceCsrM
     return spgemmCsr(handle.get(), a.view(), b.view(), timings);
 }
 
-// C^T = B^T * A^T: the CSC arrays of M are the CSR arrays of M^T, so the CSR
-// result for (B^T, A^T) is exactly C in CSC.
+// C^T = B^T * A^T: CSC arrays of M are the CSR arrays of M^T, so the CSR
+// result for (B^T, A^T) is C in CSC.
 DeviceCscMatrix spgemmCscCusparse(const CusparseHandle &handle, const DeviceCscMatrix &a,
                                   const DeviceCscMatrix &b, CusparseSpgemmTimings *timings) {
     dimCheck(a.cols == b.rows, "cuSPARSE SpGEMM: a.cols has to be the same as b.rows.");
@@ -255,8 +255,7 @@ DeviceCscMatrix spgemmCscCusparse(const CusparseHandle &handle, const DeviceCscM
     return c;
 }
 
-// COO -> CSR (only rowPtr is built), CSR routine, CSR -> COO. Conversions also
-// use cuSPARSE, so the whole path is library-only.
+// COO -> CSR (rowPtr only), CSR routine, CSR -> COO; conversions are cuSPARSE too.
 DeviceCooMatrix spgemmCooCusparse(const CusparseHandle &handle, const DeviceCooMatrix &a,
                                   const DeviceCooMatrix &b, CusparseSpgemmTimings *timings) {
     dimCheck(a.cols == b.rows, "cuSPARSE SpGEMM: a.cols has to be the same as b.rows.");
@@ -289,7 +288,7 @@ DeviceCooMatrix spgemmCooCusparse(const CusparseHandle &handle, const DeviceCooM
     DeviceCooMatrix c(cCsr.rows, cCsr.cols);
     timed(conversionMs, [&] {
         c.rowIdx.allocate(cCsr.nnz());
-        // nnz(C) can be 0 even for non-empty A and B - nothing to expand.
+        // nnz(C) may be 0 even for non-empty A and B
         if (cCsr.nnz() == 0) return;
         CUSPARSE_CHECK(cusparseXcsr2coo(handle.get(), cCsr.rowPtr.data(), cCsr.nnz(), c.rows,
                                         c.rowIdx.data(), kIndexBase));

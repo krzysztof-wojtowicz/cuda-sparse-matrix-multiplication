@@ -22,22 +22,24 @@
 
 namespace {
 
-// Max relative error vs the reference (results differ only by summation order).
+// Max relative error vs the reference (same as in the tests).
 constexpr double kRelTol = 1e-4;
 
-// Max fraction of free memory a configuration may use (headroom for cuSPARSE buffers).
+// Use at most 90% of free memory; the rest covers what is not counted
+// (cuSPARSE buffers, rowPtr/colPtr, fragmentation).
 constexpr double kMemoryHeadroom = 0.9;
 
-// GPU bytes per SpGEMM product: hash table slot (8 B) + worst-case entry of C (8 B).
-constexpr double kSpgemmBytesPerProduct = 16.0;
+// GPU bytes per SpGEMM product (nnz(C) <= products):
+// our hash table 8 + our C 8 + cuSPARSE C kept for the check 12 (COO).
+constexpr double kSpgemmBytesPerProduct = 28.0;
 
-// Host bytes per non-zero of a matrix in all three formats: COO 12 + CSR 8 + CSC 8.
+// Host bytes per non-zero of A (or B) in all formats: COO 12 + CSR 8 + CSC 8.
 constexpr double kHostBytesPerNnz = 28.0;
 
-// Host bytes per non-zero of C: CPU, cuSPARSE and our result, 8 B each.
-constexpr double kHostBytesPerNnzC = 24.0;
+// Host bytes per non-zero of C: CPU, cuSPARSE and our copy, up to 12 B each (COO).
+constexpr double kHostBytesPerNnzC = 36.0;
 
-// Empty table cell (e.g. H2D for the CPU).
+// Empty table cell, printed as "-".
 constexpr double kNotApplicable = -1.0;
 
 // ---------------------------------------------------------------------------
@@ -65,9 +67,9 @@ Stat summarize(const std::vector<double> &samples) {
     return s;
 }
 
-/// Times `reps` calls of f() with Timer (GpuTimer or CpuTimer).
-/// warmUp: one untimed call first - the first GPU call pays one-time init costs.
-/// A value returned by f is destroyed after timer.stop(), so cudaFree is not timed.
+/// Times `reps` calls of f() with Timer (GpuTimer / CpuTimer).
+/// warmUp: one untimed call first (pays one-time init costs).
+/// A value returned by f is destroyed after timer.stop(): its cudaFree is not timed.
 template <typename Timer, typename F>
 Stat measure(const int reps, const bool warmUp, F &&f) {
     if (warmUp) {
@@ -92,8 +94,8 @@ Stat measure(const int reps, const bool warmUp, F &&f) {
 }
 
 // ---------------------------------------------------------------------------
-// Copies into already allocated buffers (same sizes => no reallocation),
-// so only the copy itself is timed. h2d()/d2h() do the first, allocating copy.
+// Copies into already allocated buffers, so only the copy is timed
+// (h2d() / d2h() do the first, allocating copy).
 // ---------------------------------------------------------------------------
 
 void uploadInto(DeviceCooMatrix &d, const CooMatrix &h) {
@@ -136,7 +138,7 @@ void downloadInto(const DeviceCscMatrix &d, CscMatrix &h) {
 // Correctness
 // ---------------------------------------------------------------------------
 
-/// max |a - b| / max(|a|, |b|), as in the tests. Infinity on size mismatch or NaN.
+/// max |a - b| / max(|a|, |b|), as in the tests; infinity on size mismatch or NaN.
 double maxRelError(const std::vector<float> &a, const std::vector<float> &b) {
     constexpr double kInf = std::numeric_limits<double>::infinity();
     if (a.size() != b.size()) return kInf;
@@ -153,8 +155,7 @@ double maxRelError(const std::vector<float> &a, const std::vector<float> &b) {
     return worst;
 }
 
-// SpGEMM: structure must match exactly (infinity otherwise), values within tolerance.
-
+/// SpGEMM error: infinity if the structure differs, else maxRelError of the values.
 double sparseError(const CooMatrix &c, const CooMatrix &ref) {
     if (c.rows != ref.rows || c.cols != ref.cols || c.rowIdx != ref.rowIdx ||
         c.colIdx != ref.colIdx)
@@ -181,7 +182,7 @@ double sparseError(const CscMatrix &c, const CscMatrix &ref) {
 // ---------------------------------------------------------------------------
 
 enum class Format { Coo, Csr, Csc };
-enum class Impl { Cpu, Gpu, Cusparse };  // row order within a format
+enum class Impl { Cpu, Gpu, Cusparse };
 
 const char *formatName(const Format f) {
     switch (f) {
@@ -201,7 +202,7 @@ struct Row {
     Stat compute;
     double d2hMs = kNotApplicable;
     double flops = 0.0;
-    double bytes = 0.0;               // minimal memory traffic, 0 = no GB/s
+    double bytes = 0.0;               // minimal memory traffic; 0 = no GB/s
     double relErr = std::numeric_limits<double>::quiet_NaN();  // NaN = not checked
     bool isReference = false;
 
@@ -222,7 +223,7 @@ struct Row {
     }
 };
 
-/// v formatted with fmt, "-" for kNotApplicable / NaN.
+/// v formatted with fmt; "-" for kNotApplicable / NaN.
 std::string cell(const double v, const char *fmt = "%.3f") {
     if (!(v >= 0.0)) return "-";
     char buf[48];
@@ -243,8 +244,8 @@ std::string checkCell(const Row &r) {
     return r.failed() ? "FAIL" : "OK";
 }
 
-/// Prints the rows grouped by format, returns the number of failed checks.
-/// speedup = CPU time / compute time, e2e = CPU time / endToEndMs() (same format).
+/// Prints rows grouped by format; returns the number of failed checks.
+/// speedup = CPU / compute time, e2e = CPU / endToEndMs() (CPU of the same format).
 int printTable(std::vector<Row> rows) {
     std::stable_sort(rows.begin(), rows.end(), [](const Row &a, const Row &b) {
         if (a.format != b.format) return a.format < b.format;
@@ -257,7 +258,7 @@ int printTable(std::vector<Row> rows) {
 
     int failures = 0;
     for (const Row &r : rows) {
-        // speed-up baseline: CPU row of the same format (none with --no-cpu)
+        // CPU row of the same format (none with --no-cpu)
         const auto cpu = std::find_if(rows.begin(), rows.end(), [&](const Row &c) {
             return c.impl == Impl::Cpu && c.format == r.format;
         });
@@ -314,7 +315,7 @@ CooMatrix generateB(const BenchConfig &cfg) {
     return generateBandedCoo(cfg.rows, cfg.band, cfg.fill, cfg.seed + 1);
 }
 
-/// false (and prints SKIPPED) if `bytes` do not fit into free GPU memory.
+/// false (prints SKIPPED) if `bytes` do not fit into free GPU memory.
 bool fitsInGpuMemory(const double bytes) {
     size_t freeBytes = 0, totalBytes = 0;
     CUDA_CHECK(cudaMemGetInfo(&freeBytes, &totalBytes));
@@ -324,7 +325,7 @@ bool fitsInGpuMemory(const double bytes) {
     return false;
 }
 
-/// Expected nnz of A, known before generating it.
+/// Expected nnz of A (known before generating it).
 double expectedNnz(const BenchConfig &cfg) {
     if (cfg.kind == MatrixKind::Random)
         return static_cast<double>(cfg.rows) * cfg.cols * cfg.density;
@@ -338,7 +339,7 @@ double expectedRowNnzB(const BenchConfig &cfg) {
     return (2.0 * std::min(cfg.band, cfg.rows - 1) + 1.0) * cfg.fill;
 }
 
-/// Upper bound of nnz(C): min(products, rows x cols or band of half-width 2k).
+/// Upper bound of nnz(C): min(products, whole matrix / band of half-width 2k).
 double nnzCBound(const BenchConfig &cfg) {
     const double products = expectedNnz(cfg) * expectedRowNnzB(cfg);
     const double structural =
@@ -348,7 +349,7 @@ double nnzCBound(const BenchConfig &cfg) {
     return std::min(products, structural);
 }
 
-/// false (and prints SKIPPED) if `bytes` do not fit into available host RAM
+/// false (prints SKIPPED) if `bytes` do not fit into available host RAM
 /// (/proc/meminfo). Checked before generating, to avoid the OOM killer.
 bool fitsInHostMemory(const double bytes) {
     std::ifstream meminfo("/proc/meminfo");
@@ -367,7 +368,7 @@ bool fitsInHostMemory(const double bytes) {
     return true;
 }
 
-/// Multiplications a_ik * b_kj in A * B: sum of len(row k of B) over non-zeros a_ik.
+/// Number of products a_ik * b_kj: sum of len(row k of B) over non-zeros a_ik.
 /// FLOPs = 2 * products; also the size of our hash tables.
 int64_t countProducts(const CsrMatrix &a, const CsrMatrix &b) {
     int64_t total = 0;
@@ -379,8 +380,8 @@ int64_t countProducts(const CsrMatrix &a, const CsrMatrix &b) {
 // SpGEMM, one format
 // ---------------------------------------------------------------------------
 
-/// CPU, cuSPARSE and our SpGEMM for one format. cuSPARSE runs first, so it can
-/// be the reference with --no-cpu.
+/// CPU, cuSPARSE and our SpGEMM in one format. cuSPARSE runs first,
+/// so it can be the reference with --no-cpu.
 template <typename HostMatrix, typename CpuFn, typename GpuFn, typename CusparseFn>
 void benchmarkSpgemmFormat(const Format format, const HostMatrix &a, const HostMatrix &b,
                            CpuFn cpuFn, GpuFn gpuFn, CusparseFn cusparseFn,
@@ -407,7 +408,7 @@ void benchmarkSpgemmFormat(const Format format, const HostMatrix &a, const HostM
                              uploadInto(dB, b);
                          }).mean;
 
-    // 3. cuSPARSE: total time, then one extra call with stage timings (they add syncs)
+    // 3. cuSPARSE: total time, then one extra run with stage times (they add syncs)
     Row lib("cuSPARSE " + fmt, format, Impl::Cusparse, flops, 0.0);
     lib.h2dMs = h2dMs;
     lib.compute = measure<GpuTimer>(cfg.reps, true,
@@ -448,9 +449,9 @@ void benchmarkSpgemmFormat(const Format format, const HostMatrix &a, const HostM
 
 } // namespace
 
-// ===========================================================================
+// ---------------------------------------------------------------------------
 // SpMV
-// ===========================================================================
+// ---------------------------------------------------------------------------
 
 bool benchmarkSpmv(const BenchConfig &cfg, const CusparseHandle &handle) {
     printHeader("SpMV", cfg);
@@ -474,13 +475,13 @@ bool benchmarkSpmv(const BenchConfig &cfg, const CusparseHandle &handle) {
     std::printf("  host: generate A + x %.1f ms | coo2csr %.1f ms | coo2csc %.1f ms\n",
                 generateMs, toCsrMs, toCscMs);
 
-    // all three formats + x + y on the GPU at once
+    // GPU holds all three formats + x + y at once
     const double vectorBytes = sizeof(float) * (static_cast<double>(coo.cols) + coo.rows);
     if (!fitsInGpuMemory(static_cast<double>(coo.bytes() + csr.bytes() + csc.bytes()) +
                          vectorBytes))
         return true;
 
-    // 2 FLOPs per non-zero; traffic = A + x + y read once (lower bound)
+    // 2 FLOPs per non-zero; traffic = A + x + y once (lower bound)
     const double flops = 2.0 * coo.nnz();
     const double cooBytes = static_cast<double>(coo.bytes()) + vectorBytes;
     const double csrBytes = static_cast<double>(csr.bytes()) + vectorBytes;
@@ -529,10 +530,10 @@ bool benchmarkSpmv(const BenchConfig &cfg, const CusparseHandle &handle) {
     std::vector<float> y(coo.rows);
     const double d2hY = measure<GpuTimer>(cfg.reps, true, [&] { dY.copyToHost(y); }).mean;
 
-    // empty with --no-cpu: then cuSPARSE CSR becomes the reference
+    // empty with --no-cpu: cuSPARSE CSR becomes the reference
     std::vector<float> reference = yCpuCsr;
 
-    // y = NaN before each implementation, so unwritten elements fail the check
+    // y = NaN before each implementation: unwritten elements fail the check
     const auto poisonY = [&] { CUDA_CHECK(cudaMemset(dY.data(), 0xFF, dY.bytes())); };
 
     const auto checkY = [&](Row &r) {
@@ -545,13 +546,13 @@ bool benchmarkSpmv(const BenchConfig &cfg, const CusparseHandle &handle) {
         }
     };
 
-    // 4. cuSPARSE: setup (host-side calls -> CpuTimer) and compute timed separately
+    // 4. cuSPARSE: setup (host calls -> CpuTimer) and compute timed separately
     const auto runCusparse = [&](const char *name, const Format format, const double h2dMs,
                                  const double bytes, const auto &dA) {
         Row r(name, format, Impl::Cusparse, flops, bytes);
         r.h2dMs = h2dMs;
         r.d2hMs = d2hY;
-        // non-movable object returned by value: OK thanks to C++17 copy elision
+        // non-movable object returned by value: OK with C++17 copy elision
         r.setupMs =
             measure<CpuTimer>(cfg.reps, true, [&] { return CusparseSpmv(handle, dA, dX, dY); })
                 .mean;
@@ -586,9 +587,9 @@ bool benchmarkSpmv(const BenchConfig &cfg, const CusparseHandle &handle) {
     return printTable(rows) == 0;
 }
 
-// ===========================================================================
+// ---------------------------------------------------------------------------
 // SpGEMM
-// ===========================================================================
+// ---------------------------------------------------------------------------
 
 bool benchmarkSpgemm(const BenchConfig &cfg, const CusparseHandle &handle) {
     printHeader("SpGEMM", cfg);
@@ -626,7 +627,7 @@ bool benchmarkSpgemm(const BenchConfig &cfg, const CusparseHandle &handle) {
         std::printf("  SKIPPED: products exceed INT_MAX (int hash table offsets)\n");
         return true;
     }
-    // one format at a time on the GPU: largest inputs (COO) + work memory
+    // one format at a time on the GPU: largest inputs (COO) + per-product memory
     if (!fitsInGpuMemory(static_cast<double>(aCoo.bytes() + bCoo.bytes()) +
                          kSpgemmBytesPerProduct * static_cast<double>(products)))
         return true;

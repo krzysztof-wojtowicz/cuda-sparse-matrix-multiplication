@@ -1,3 +1,5 @@
+// Sequential CPU SpMV and SpGEMM. See cpu_reference.h.
+
 #include "cpu_reference.h"
 #include "formats.h"
 
@@ -13,8 +15,7 @@
 void spmvCoo(const CooMatrix &a, const std::vector<float> &x, std::vector<float> &y) {
     if (x.size() != static_cast<size_t>(a.cols)) throw std::invalid_argument("x.size() has to be the same as a.cols.");
 
-    // scatter: entries of one row are spread over the array, so every nnz adds
-    // into y[row] - y has to start at zero
+    // scatter: every nnz adds into y[row], so y starts at zero
     y.assign(a.rows, 0.0f);
 
     for (int k = 0; k < a.nnz(); ++k) {
@@ -25,11 +26,11 @@ void spmvCoo(const CooMatrix &a, const std::vector<float> &x, std::vector<float>
 void spmvCsr(const CsrMatrix &a, const std::vector<float> &x, std::vector<float> &y) {
     if (x.size() != static_cast<size_t>(a.cols)) throw std::invalid_argument("x.size() has to be the same as a.cols.");
 
-    // gather: each y[i] is written exactly once, so no zeroing is needed
+    // gather: each y[i] written once, no zeroing needed
     y.resize(a.rows);
 
     for (int i = 0; i < a.rows; ++i) {
-        // accumulate in a register, store to memory once per row
+        // sum in a register, one store per row
         float sum = 0.0f;
         for (int k = a.rowPtr[i]; k < a.rowPtr[i + 1]; ++k) {
             sum += a.vals[k] * x[a.colIdx[k]];
@@ -41,12 +42,11 @@ void spmvCsr(const CsrMatrix &a, const std::vector<float> &x, std::vector<float>
 void spmvCsc(const CscMatrix &a, const std::vector<float> &x, std::vector<float> &y) {
     if (x.size() != static_cast<size_t>(a.cols)) throw std::invalid_argument("x.size() has to be the same as a.cols.");
 
-    // scatter: column j contributes vals * x[j] to many different rows,
-    // so y has to start at zero
+    // scatter: a column adds into many rows, so y starts at zero
     y.assign(a.rows, 0.0f);
 
     for (int j = 0; j < a.cols; ++j) {
-        // x[j] is shared by the whole column - load it once
+        // x[j] is the same for the whole column: load once
         const float xj = x[j];
         for (int k = a.colPtr[j]; k < a.colPtr[j + 1]; ++k) {
             y[a.rowIdx[k]] += a.vals[k] * xj;
@@ -55,15 +55,13 @@ void spmvCsc(const CscMatrix &a, const std::vector<float> &x, std::vector<float>
 }
 
 // ---------------------------------------------------------------------------
-// SpGEMM
-//
-// Gustavson's algorithm: C(i,:) = sum over nonzero A(i,k) of A(i,k) * B(k,:)
-// (CSC: the same per column). Each output row is built in a dense accumulator:
+// SpGEMM - Gustavson: C(i,:) = sum of A(i,k) * B(k,:) (CSC: per column).
+// Each output row is built in a dense accumulator:
 //   acc[c]   - partial sum for column c
-//   stamp[c] - equals i + 1 if column c was already touched in row i, so the
-//              arrays never need clearing (i + 1, because stamp starts at 0)
+//   stamp[c] - i + 1 if column c was touched in row i, so nothing is ever
+//              cleared (+1 because stamp starts at 0)
 //   touched  - touched columns, sorted before output (format invariant)
-// p / q are positions in the arrays, k / row / col are matrix indices.
+// p / q: positions in the arrays; k / row / col: matrix indices.
 // ---------------------------------------------------------------------------
 
 namespace {
@@ -123,8 +121,7 @@ CsrMatrix spgemmCsr(const CsrMatrix &a, const CsrMatrix &b) {
 CscMatrix spgemmCsc(const CscMatrix &a, const CscMatrix &b) {
     if (a.cols != b.rows) throw std::invalid_argument("a.cols has to be the same as b.rows.");
 
-    // Mirror of spgemmCsr: C(:,j) = sum over nonzero B(k,j) of A(:,k) * B(k,j).
-    // The accumulator is indexed by row, so it has a.rows entries.
+    // Mirror of spgemmCsr: C(:,j) = sum of A(:,k) * B(k,j); acc is indexed by row.
     CscMatrix res(a.rows, b.cols);
     res.colPtr.reserve(static_cast<size_t>(b.cols) + 1);
     res.colPtr.push_back(0);
@@ -168,9 +165,8 @@ CscMatrix spgemmCsc(const CscMatrix &a, const CscMatrix &b) {
 CooMatrix spgemmCoo(const CooMatrix &a, const CooMatrix &b) {
     if (a.cols != b.rows) throw std::invalid_argument("a.cols has to be the same as b.rows.");
 
-    // Same as spgemmCsr, but without rowPtr. COO is sorted by row, so every row
-    // is a contiguous run: rows of A are found by scanning forward (empty rows
-    // are skipped), rows of B by binary search (std::equal_range).
+    // Like spgemmCsr, without rowPtr: in sorted COO a row is a contiguous run.
+    // Rows of A: scanned forward (empty rows skipped); rows of B: binary search.
     CooMatrix res(a.rows, b.cols);
 
     std::vector<float> acc(b.cols, 0.0f);
@@ -192,7 +188,7 @@ CooMatrix spgemmCoo(const CooMatrix &a, const CooMatrix &b) {
             const int k = a.colIdx[p];
             const float aik = a.vals[p];
 
-            // positions of row k in B (empty range if the row is empty)
+            // row k of B (empty range if the row is empty)
             const auto [first, last] = std::equal_range(b.rowIdx.begin(), b.rowIdx.end(), k);
             const int qBegin = static_cast<int>(first - b.rowIdx.begin());
             const int qEnd = static_cast<int>(last - b.rowIdx.begin());

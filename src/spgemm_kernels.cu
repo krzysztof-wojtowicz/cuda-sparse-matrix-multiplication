@@ -1,5 +1,4 @@
-// GPU SpGEMM, C = A * B. Row-wise Gustavson with a hash table per row of C.
-//
+// GPU SpGEMM, C = A * B: row-wise Gustavson with a hash table per row of C.
 // CSR pipeline:
 //   1. upper bound  ub[i] = number of products in row i (>= nnz of row i of C)
 //   2. scan(ub)     -> hash table offset of each row
@@ -22,7 +21,7 @@ constexpr int kWarpSize = 32;
 constexpr int kWarpsPerBlock = kBlockSize / kWarpSize;
 constexpr unsigned kFullWarpMask = 0xffffffffu;
 
-// Empty hash table slot. Set with cudaMemset(0xFF): four 0xFF bytes = int -1.
+// Empty hash table slot; cudaMemset(0xFF) sets it (four 0xFF bytes = int -1).
 constexpr int kEmptyKey = -1;
 
 void dimCheck(const int aCols, const int bRows) {
@@ -50,8 +49,8 @@ void timed(float *ms, Stage stage) {
 // ---------------------------------------------------------------------------
 // 1. Upper bound - thread per row
 // ---------------------------------------------------------------------------
-// Number of products in row i of C. Sums lengths of distinct rows of B, so
-// ub[i] <= nnz(B) - no int overflow.
+// ub[i] = number of products in row i of C. Rows of B summed here are
+// distinct, so ub[i] <= nnz(B): no int overflow.
 __global__ void upperBoundKernel(const CsrView a, const CsrView b, int *ub) {
     const int row = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
     if (row >= a.rows) return;
@@ -68,10 +67,9 @@ __global__ void upperBoundKernel(const CsrView a, const CsrView b, int *ub) {
 // 3. Accumulate - warp per row
 // ---------------------------------------------------------------------------
 
-// Adds v to column col in the table (linear probing from col % size). A free
-// slot always exists: size >= number of distinct columns in the row.
-// Atomics: several lanes may claim the same slot or add to the same column.
-// Returns true if this call inserted col (each column counted once).
+// Adds v to column col (linear probing from col % size). A free slot always
+// exists: size >= distinct columns in the row. Atomics: lanes may hit the
+// same slot or column. Returns true if this call inserted col (counted once).
 __device__ bool hashInsert(int *keys, float *vals, const int size, const int col, const float v) {
     int slot = col % size;
     while (true) {
@@ -84,7 +82,7 @@ __device__ bool hashInsert(int *keys, float *vals, const int size, const int col
     }
 }
 
-// C(row,:) = sum of A(row,k) * B(k,:), accumulated in the row's hash table.
+// C(row,:) = sum of A(row,k) * B(k,:) into the row's hash table.
 // Warp per row; lanes split each row B(k,:) (coalesced reads).
 // rowNnz[row] = number of distinct columns.
 __global__ void accumulateKernel(const CsrView a, const CsrView b, const int *off,
@@ -116,10 +114,10 @@ __global__ void accumulateKernel(const CsrView a, const CsrView b, const int *of
 // ---------------------------------------------------------------------------
 // 5. Sort - warp per row
 // ---------------------------------------------------------------------------
-// Writes the row's table entries to C, sorted by column. Warp per row.
-//   a) compaction: occupied slots moved to the front of the table, 32 at a time.
-//      Target position = number of occupied lanes before this one (ballot + popc).
-//   b) rank sort: position = number of entries with a smaller column.
+// Row's table entries -> C, sorted by column. Warp per row.
+//   a) compaction: occupied slots moved to the front, 32 at a time;
+//      position = occupied lanes before this one (ballot + popc).
+//   b) rank sort: position = number of entries with a smaller column;
 //      O(len^2) per row, fine for typical row lengths of C.
 __global__ void sortKernel(const int *off, int *keys, float *vals, const int rows,
                            const int *cRowPtr, int *cColIdx, float *cVals) {
@@ -132,8 +130,8 @@ __global__ void sortKernel(const int *off, int *keys, float *vals, const int row
     const int size = off[row + 1] - off[row];
     const unsigned lanesBefore = (1u << lane) - 1;
 
-    // a) compaction. Writes never go past slots already read; __syncwarp makes
-    // the chunk's reads happen before its writes.
+    // a) writes never pass slots already read; __syncwarp orders the
+    // chunk's reads before its writes
     int written = 0;
     for (int chunk = 0; chunk < size; chunk += kWarpSize) {  // same trip count for all lanes
         const int s = chunk + lane;
@@ -169,7 +167,7 @@ __global__ void sortKernel(const int *off, int *keys, float *vals, const int row
 // ---------------------------------------------------------------------------
 
 // rowPtr[i] = number of entries with rowIdx < i (binary search in sorted rowIdx).
-// Thread per i = 0 .. rows, no atomics.
+// Thread per i = 0 .. rows; no atomics.
 __global__ void cooRowPtrKernel(const int *rowIdx, const int nnz, const int rows, int *rowPtr) {
     const int i = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
     if (i > rows) return;
@@ -263,8 +261,8 @@ DeviceCsrMatrix spgemmCsrGpu(const DeviceCsrMatrix &a, const DeviceCsrMatrix &b,
     return spgemmCsr(a.view(), b.view(), timings);
 }
 
-// C^T = B^T * A^T: the CSC arrays of M are the CSR arrays of M^T, so the CSR
-// result for (B^T, A^T) is exactly C in CSC. No copies.
+// C^T = B^T * A^T: CSC arrays of M are the CSR arrays of M^T, so the CSR
+// result for (B^T, A^T) is C in CSC. No copies.
 DeviceCscMatrix spgemmCscGpu(const DeviceCscMatrix &a, const DeviceCscMatrix &b,
                              SpgemmTimings *timings) {
     dimCheck(a.cols, b.rows);
@@ -285,8 +283,8 @@ DeviceCscMatrix spgemmCscGpu(const DeviceCscMatrix &a, const DeviceCscMatrix &b,
     return c;
 }
 
-// COO -> CSR (only rowPtr is built; sorted COO colIdx/vals are already in CSR
-// order), CSR pipeline, CSR -> COO (rowIdx expanded from rowPtr).
+// COO -> CSR (rowPtr only: sorted COO colIdx/vals are already in CSR order),
+// CSR pipeline, CSR -> COO (rowIdx expanded from rowPtr).
 DeviceCooMatrix spgemmCooGpu(const DeviceCooMatrix &a, const DeviceCooMatrix &b,
                              SpgemmTimings *timings) {
     dimCheck(a.cols, b.rows);

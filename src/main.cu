@@ -16,7 +16,7 @@
 
 namespace {
 
-// 10k x 10k = 1e8 elements (assignment: >= 1M)
+// 10k x 10k = 1e8 elements
 constexpr int kDefaultN = 10000;
 constexpr double kDefaultDensity = 1e-3;
 constexpr int kDefaultBand = 8;
