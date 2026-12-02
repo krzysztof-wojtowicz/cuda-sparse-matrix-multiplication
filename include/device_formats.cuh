@@ -1,25 +1,21 @@
 #pragma once
 
-/*
- * device_formats.cuh
- *
- * GPU-side versions of the formats from formats.h (SoA, same field names):
- *   1. CooView / CsrView / CscView - non-owning views passed to kernels
- *   2. DeviceCooMatrix / DeviceCsrMatrix / DeviceCscMatrix - own GPU memory
- *   3. upload / download - host <-> device copies
- */
+// GPU-side versions of the formats from formats.h (SoA, same field names):
+//   CooView / CsrView / CscView     - non-owning views passed to kernels
+//   DeviceCoo/Csr/CscMatrix         - matrices owning GPU memory
+//   h2d / d2h                       - host <-> device copies
 
 #include "cuda_utils.cuh"
 #include "formats.h"
 
-// ===========================================================================
-// 1. Views (non-owning)
-// ===========================================================================
-// Kernel arguments are copied by value to the GPU. DeviceBuffer cannot be
-// copied, so kernels get these plain structs of raw device pointers instead.
-// A view frees nothing: its matrix must outlive every kernel using the view.
+// ---------------------------------------------------------------------------
+// Views (non-owning)
+//   Kernel arguments are passed by value and DeviceBuffer cannot be copied,
+//   so kernels get plain structs of device pointers. A view frees nothing:
+//   its matrix must outlive every kernel that uses it.
+// ---------------------------------------------------------------------------
 
-/// Non-owning view of a DeviceCooMatrix.
+/// View of a DeviceCooMatrix.
 struct CooView {
     int rows, cols, nnz;
 
@@ -29,7 +25,7 @@ struct CooView {
     CooView(const int rows, const int cols, const int nnz) : rows(rows), cols(cols), nnz(nnz) {}
 };
 
-/// Non-owning view of a DeviceCsrMatrix.
+/// View of a DeviceCsrMatrix.
 struct CsrView {
     int rows, cols, nnz;
 
@@ -39,7 +35,7 @@ struct CsrView {
     CsrView(const int rows, const int cols, const int nnz) : rows(rows), cols(cols), nnz(nnz) {}
 };
 
-/// Non-owning view of a DeviceCscMatrix.
+/// View of a DeviceCscMatrix.
 struct CscView {
     int rows, cols, nnz;
 
@@ -49,13 +45,12 @@ struct CscView {
     CscView(const int rows, const int cols, const int nnz) : rows(rows), cols(cols), nnz(nnz) {}
 };
 
-// ===========================================================================
-// 2. Device matrices (owning)
-// ===========================================================================
-// Every array is a DeviceBuffer (RAII): no destructor needed, copying is
-// disabled, moving works (matrices can be returned from functions).
+// ---------------------------------------------------------------------------
+// Device matrices (owning)
+//   Arrays are DeviceBuffers: freed automatically, move-only.
+// ---------------------------------------------------------------------------
 
-/// COO matrix in GPU memory. See CooMatrix in formats.h.
+/// COO matrix in GPU memory (see CooMatrix).
 struct DeviceCooMatrix {
     int rows = 0, cols = 0;
     DeviceBuffer<int> rowIdx, colIdx;
@@ -76,8 +71,7 @@ struct DeviceCooMatrix {
     DeviceCooMatrix(const int rows, const int cols) : rows(rows), cols(cols) {}
 };
 
-/// CSR matrix in GPU memory. See CsrMatrix in formats.h.
-/// rowPtr holds rows + 1 elements.
+/// CSR matrix in GPU memory (see CsrMatrix); rowPtr has rows + 1 elements.
 struct DeviceCsrMatrix {
     int rows = 0, cols = 0;
     DeviceBuffer<int> rowPtr, colIdx;
@@ -98,8 +92,7 @@ struct DeviceCsrMatrix {
     DeviceCsrMatrix(const int rows, const int cols) : rows(rows), cols(cols) {}
 };
 
-/// CSC matrix in GPU memory. See CscMatrix in formats.h.
-/// colPtr holds cols + 1 elements.
+/// CSC matrix in GPU memory (see CscMatrix); colPtr has cols + 1 elements.
 struct DeviceCscMatrix {
     int rows = 0, cols = 0;
     DeviceBuffer<int> colPtr, rowIdx;
@@ -120,14 +113,11 @@ struct DeviceCscMatrix {
     DeviceCscMatrix(const int rows, const int cols) : rows(rows), cols(cols) {}
 };
 
-// ===========================================================================
-// 3. Host <-> device transfers
-// ===========================================================================
-// h2d: copies every array of a host matrix to a new device matrix.
-// d2h: copies a device matrix back to the host (e.g. SpGEMM output).
-// Timing is done by the caller (GpuTimer around the call).
+// ---------------------------------------------------------------------------
+// Host <-> device copies (synchronous; the caller does the timing)
+// ---------------------------------------------------------------------------
 
-// COO host -> device
+/// COO host -> device.
 inline DeviceCooMatrix h2d(const CooMatrix& h) {
     DeviceCooMatrix d(h.rows, h.cols);
     d.rowIdx.copyFromHost(h.rowIdx);
@@ -137,7 +127,7 @@ inline DeviceCooMatrix h2d(const CooMatrix& h) {
     return d;
 }
 
-// COO device -> host
+/// COO device -> host.
 inline CooMatrix d2h(const DeviceCooMatrix& d) {
     CooMatrix h(d.rows, d.cols);
     d.rowIdx.copyToHost(h.rowIdx);
@@ -147,7 +137,7 @@ inline CooMatrix d2h(const DeviceCooMatrix& d) {
     return h;
 }
 
-// CSR host -> device
+/// CSR host -> device.
 inline DeviceCsrMatrix h2d(const CsrMatrix& h) {
     DeviceCsrMatrix d(h.rows, h.cols);
     d.rowPtr.copyFromHost(h.rowPtr);
@@ -157,7 +147,7 @@ inline DeviceCsrMatrix h2d(const CsrMatrix& h) {
     return d;
 }
 
-// CSR device -> host
+/// CSR device -> host.
 inline CsrMatrix d2h(const DeviceCsrMatrix& d) {
     CsrMatrix h(d.rows, d.cols);
     d.rowPtr.copyToHost(h.rowPtr);
@@ -167,7 +157,7 @@ inline CsrMatrix d2h(const DeviceCsrMatrix& d) {
     return h;
 }
 
-// CSC host -> device
+/// CSC host -> device.
 inline DeviceCscMatrix h2d(const CscMatrix& h) {
     DeviceCscMatrix d(h.rows, h.cols);
     d.colPtr.copyFromHost(h.colPtr);
@@ -177,7 +167,7 @@ inline DeviceCscMatrix h2d(const CscMatrix& h) {
     return d;
 }
 
-// CSC device -> host
+/// CSC device -> host.
 inline CscMatrix d2h(const DeviceCscMatrix& d) {
     CscMatrix h(d.rows, d.cols);
     d.colPtr.copyToHost(h.colPtr);

@@ -1,15 +1,10 @@
 #pragma once
 
-/*
- * cuda_utils.cuh
- *
- * Common CUDA infrastructure used across the project:
- *   - CUDA_CHECK / CUDA_CHECK_LAST / CUSPARSE_CHECK : error checking macros
- *   - GpuTimer      : measures GPU time with CUDA events (kernels, memcpy)
- *   - CpuTimer      : measures host time with std::chrono
- *   - DeviceBuffer  : RAII wrapper for a device array (no manual cudaFree)
- *   - printDeviceInfo : prints GPU parameters (used in the report)
- */
+// General-purpose CUDA helpers:
+//   CUDA_CHECK, CUDA_CHECK_LAST, CUSPARSE_CHECK - error checking
+//   GpuTimer, CpuTimer                          - timing in ms
+//   DeviceBuffer<T>                             - RAII device array
+//   printDeviceInfo                             - basic GPU parameters
 
 #include <cstdio>
 #include <cstdlib>
@@ -23,8 +18,7 @@
 // Error checking
 // ---------------------------------------------------------------------------
 
-// Wraps any CUDA runtime call. On failure prints the error with file/line
-// and terminates the program.
+// Wraps a CUDA runtime call: on error prints it with file:line and exits.
 #define CUDA_CHECK(call)                                                      \
     do {                                                                      \
         cudaError_t err_ = (call);                                            \
@@ -36,13 +30,11 @@
         }                                                                     \
     } while (0)
 
-// Kernel launches (<<<...>>>) do not return an error code. Call this right
-// after a launch to catch configuration errors (e.g. too many threads per
-// block). Errors that occur during kernel execution are reported later,
-// at the next synchronizing call (cudaDeviceSynchronize, cudaMemcpy, ...).
+// Call right after a kernel launch: <<<...>>> returns no error code.
+// Catches launch errors only; runtime errors show up at the next sync.
 #define CUDA_CHECK_LAST() CUDA_CHECK(cudaGetLastError())
 
-// Same as CUDA_CHECK, for cuSPARSE library calls.
+// Same as CUDA_CHECK, for cuSPARSE calls.
 #define CUSPARSE_CHECK(call)                                                  \
     do {                                                                      \
         cusparseStatus_t st_ = (call);                                        \
@@ -58,10 +50,9 @@
 // Timers
 // ---------------------------------------------------------------------------
 
-// Measures elapsed GPU time between start() and stop() using CUDA events.
-// Events are recorded in the GPU command stream, so the measurement covers
-// exactly the work enqueued between them (kernels, async copies), unlike
-// host clocks which would only measure the (asynchronous) launch overhead.
+// GPU time between start() and stop(), measured with CUDA events.
+// Events live in the stream, so they time the GPU work itself,
+// not just the asynchronous launch seen by a host clock.
 class GpuTimer {
 public:
     explicit GpuTimer(cudaStream_t stream = nullptr) : stream_(stream) {
@@ -70,7 +61,7 @@ public:
     }
 
     ~GpuTimer() {
-        // No CUDA_CHECK here: destructors must not terminate the program.
+        // No CUDA_CHECK: a destructor should not exit the program.
         cudaEventDestroy(start_);
         cudaEventDestroy(stop_);
     }
@@ -80,7 +71,7 @@ public:
 
     void start() const { CUDA_CHECK(cudaEventRecord(start_, stream_)); }
 
-    // Records the stop event, waits for it and returns elapsed time in ms.
+    // Waits for the GPU and returns elapsed time in ms.
     [[nodiscard]] float stop() const {
         CUDA_CHECK(cudaEventRecord(stop_, stream_));
         CUDA_CHECK(cudaEventSynchronize(stop_));
@@ -95,7 +86,7 @@ private:
     cudaEvent_t stop_{};
 };
 
-// Measures elapsed host (CPU) time in milliseconds.
+// Host (CPU) time between start() and stop(), in ms.
 class CpuTimer {
 public:
     void start() { begin_ = Clock::now(); }
@@ -114,10 +105,8 @@ private:
 // DeviceBuffer<T> - owning RAII wrapper for a device array
 // ---------------------------------------------------------------------------
 
-// Allocates memory in the constructor (or allocate()) and frees it in the
-// destructor, so device memory cannot leak even on early returns.
-// Copying is disabled (it would lead to a double cudaFree); moving is allowed,
-// so buffers can be returned from functions and stored in structs.
+// Frees its memory in the destructor, so it cannot leak.
+// Move-only: a copy would cause a double cudaFree.
 template <typename T>
 class DeviceBuffer {
 public:
@@ -145,7 +134,7 @@ public:
         return *this;
     }
 
-    // (Re)allocates the buffer for `count` elements. Previous content is lost.
+    // (Re)allocates for `count` elements; old content is lost.
     void allocate(const size_t count) {
         release();
         if (count > 0) {
@@ -162,7 +151,7 @@ public:
         size_ = 0;
     }
 
-    // Host -> device. Reallocates if the sizes differ.
+    // Host -> device; reallocates if sizes differ.
     void copyFromHost(const std::vector<T>& host) {
         if (host.size() != size_) {
             allocate(host.size());
@@ -172,7 +161,7 @@ public:
         }
     }
 
-    // Device -> host. Resizes the destination vector to the buffer size.
+    // Device -> host; resizes `host` to the buffer size.
     void copyToHost(std::vector<T>& host) const {
         host.resize(size_);
         if (size_ > 0) {
@@ -180,7 +169,7 @@ public:
         }
     }
 
-    // Sets all bytes to zero (valid as 0 for int and 0.0f for float).
+    // Zeroes all bytes (gives 0 for integer and floating-point types).
     void setZero() const {
         if (size_ > 0) {
             CUDA_CHECK(cudaMemset(ptr_, 0, bytes()));
@@ -201,9 +190,8 @@ private:
 // Device information
 // ---------------------------------------------------------------------------
 
-// Prints the parameters of the current GPU. Theoretical memory bandwidth is
-// used later to evaluate how close SpMV (a memory-bound operation) gets to
-// the hardware limit.
+// Prints basic parameters of the current GPU, including theoretical
+// memory bandwidth (the upper bound for memory-bound kernels).
 inline void printDeviceInfo() {
     int device = 0;
     CUDA_CHECK(cudaGetDevice(&device));
@@ -216,23 +204,19 @@ inline void printDeviceInfo() {
     CUDA_CHECK(cudaDeviceGetAttribute(&memClockKHz, cudaDevAttrMemoryClockRate, device));
     CUDA_CHECK(cudaDeviceGetAttribute(&busWidthBits, cudaDevAttrGlobalMemoryBusWidth, device));
 
-    // DDR memory transfers data twice per clock cycle -> factor 2.
+    // Factor 2: DDR memory transfers twice per clock cycle.
     const double bandwidthGBs = 2.0 * memClockKHz * 1e3 * (busWidthBits / 8.0) / 1e9;
 
     std::printf("GPU: %s (compute capability %d.%d)\n", prop.name, prop.major, prop.minor);
     std::printf("  SMs: %d, max threads/block: %d, warp size: %d\n",
                 prop.multiProcessorCount, prop.maxThreadsPerBlock, prop.warpSize);
     std::printf("  Global memory: %.2f GB, shared memory/block: %zu KB\n",
-                prop.totalGlobalMem / 1e9, prop.sharedMemPerBlock / 1024);
+                static_cast<double>(prop.totalGlobalMem) / 1e9, prop.sharedMemPerBlock / 1024);
     std::printf("  Theoretical memory bandwidth: %.1f GB/s\n", bandwidthGBs);
 
-    // Two different versions, often confused:
-    //  - runtime: the CUDA Toolkit this program was built and linked with
-    //    (libcudart, matches `nvcc --version`),
-    //  - driver: the highest CUDA version the installed driver supports
-    //    (the "CUDA Version" shown by nvidia-smi).
-    // The driver is backward compatible, so it must be >= runtime.
-    // Both are encoded as 1000 * major + 10 * minor (e.g. 12060 -> 12.6).
+    // runtime = toolkit the program was built with (`nvcc --version`),
+    // driver  = max CUDA version the driver supports (`nvidia-smi`).
+    // Driver must be >= runtime. Encoding: 1000*major + 10*minor.
     int runtimeVersion = 0;
     int driverVersion = 0;
     CUDA_CHECK(cudaRuntimeGetVersion(&runtimeVersion));

@@ -1,19 +1,12 @@
 #pragma once
 
-/*
- * cusparse_wrappers.cuh
- *
- * cuSPARSE (generic API) reference implementations, run on the same device
- * matrices as our kernels. Descriptors only store our pointers - no copies.
- *
- *   - CusparseHandle : RAII owner of the cuSPARSE context
- *   - CusparseSpmv   : y = A * x for CSR / COO / CSC (setup once, run() many times)
- *   - spgemm*Cusparse: C = A * B (the library supports only CSR; CSC and COO are
- *                      mapped onto it)
- *
- * Like our launchers: inputs are on the GPU, a dimension mismatch throws
- * std::invalid_argument, work goes to the default stream.
- */
+// cuSPARSE reference, run on the same device matrices as our
+// kernels. Descriptors only point at our arrays - nothing is copied.
+//   CusparseHandle    - RAII cuSPARSE context
+//   CusparseSpmv      - y = A * x for CSR / COO / CSC (setup once, run() many times)
+//   spgemm*Cusparse   - C = A * B (the library has CSR only; CSC and COO map onto it)
+// Inputs are on the GPU, dimension mismatch throws std::invalid_argument,
+// work goes to the default stream.
 
 #include <cstddef>
 
@@ -24,8 +17,7 @@
 // Library context
 // ---------------------------------------------------------------------------
 
-/// Owns a cusparseHandle_t. Creating it is slow, so create one per benchmark
-/// and reuse it (not part of any measured time).
+/// Owns a cusparseHandle_t. Creation is slow: make one and reuse it.
 class CusparseHandle {
 public:
     CusparseHandle() { CUSPARSE_CHECK(cusparseCreate(&handle_)); }
@@ -36,7 +28,7 @@ public:
 
     [[nodiscard]] cusparseHandle_t get() const { return handle_; }
 
-    /// Library version, e.g. 12510 (differs between martin and gpunode3).
+    /// Library version, e.g. 12510.
     [[nodiscard]] int version() const {
         int v = 0;
         CUSPARSE_CHECK(cusparseGetVersion(handle_, &v));
@@ -51,12 +43,9 @@ private:
 // SpMV: y = A * x
 // ---------------------------------------------------------------------------
 
-/// Prepared cuSPARSE SpMV. The constructor does the setup (descriptors +
-/// workspace), run() only computes - so both can be timed separately
-/// (setup with CpuTimer, run() with GpuTimer).
-///
-/// A, x and y must outlive this object (only their pointers are stored).
-/// y is fully overwritten.
+/// Constructor = setup (descriptors + workspace), run() = compute only,
+/// so the two can be timed separately.
+/// A, x and y must outlive this object (only pointers are stored).
 class CusparseSpmv {
 public:
     CusparseSpmv(const CusparseHandle &handle, const DeviceCsrMatrix &a,
@@ -70,14 +59,13 @@ public:
     CusparseSpmv(const CusparseSpmv &) = delete;
     CusparseSpmv &operator=(const CusparseSpmv &) = delete;
 
-    /// y = A * x (asynchronous).
+    /// y = A * x, asynchronous; y is fully overwritten.
     void run();
 
-    /// Workspace size requested by cuSPARSE.
     [[nodiscard]] size_t workspaceBytes() const { return workspace_.bytes(); }
 
 private:
-    // Creates the vector descriptors and the workspace (mat_ is already set).
+    // Creates vector descriptors and workspace (mat_ is already set).
     void finishSetup(const DeviceBuffer<float> &x, DeviceBuffer<float> &y);
 
     cusparseHandle_t handle_;
@@ -86,39 +74,37 @@ private:
     cusparseDnVecDescr_t y_ = nullptr;
     DeviceBuffer<unsigned char> workspace_;
 
-    // nnz == 0: run() just zeroes y (the library could reject null arrays).
+    // nnz == 0: run() only zeroes y (the library may reject null arrays).
     bool trivial_ = false;
-    DeviceBuffer<float> *yBuffer_;  // used only in the trivial case
+    DeviceBuffer<float> *yBuffer_;  // used only when trivial_
 };
 
 // ---------------------------------------------------------------------------
 // SpGEMM: C = A * B
+//   Throws std::invalid_argument if a.cols != b.rows or nnz(C) > INT_MAX.
 // ---------------------------------------------------------------------------
 
-/// Per-stage times in ms (added up, like SpgemmTimings). Each library phase
-/// includes the allocation of the memory it needs.
+/// Stage times in ms, accumulated (+=). Each stage includes its allocations.
 struct CusparseSpgemmTimings {
     float conversionMs = 0.0f;      // COO <-> CSR (COO only)
     float descriptorMs = 0.0f;      // matrix + SpGEMM descriptors
-    float workEstimationMs = 0.0f;  // cusparseSpGEMM_workEstimation (+ buffer1)
-    float computeMs = 0.0f;         // cusparseSpGEMM_compute (+ buffer2)
-    float copyMs = 0.0f;            // allocation of C + cusparseSpGEMM_copy
+    float workEstimationMs = 0.0f;  // cusparseSpGEMM_workEstimation + buffer1
+    float computeMs = 0.0f;         // cusparseSpGEMM_compute + buffer2
+    float copyMs = 0.0f;            // allocating C + cusparseSpGEMM_copy
 };
 
-/// CSR SpGEMM, result sorted within rows.
-/// Throws std::invalid_argument if a.cols != b.rows or nnz(C) > INT_MAX.
+/// CSR; result sorted within rows.
 DeviceCsrMatrix spgemmCsrCusparse(const CusparseHandle &handle, const DeviceCsrMatrix &a,
                                   const DeviceCsrMatrix &b,
                                   CusparseSpgemmTimings *timings = nullptr);
 
-/// CSC: computes C^T = B^T * A^T with the CSR routine (CSC arrays of M are the
-/// CSR arrays of M^T), no conversion.
+/// CSC: C^T = B^T * A^T via CSR (CSC arrays of M = CSR arrays of M^T), no conversion.
 DeviceCscMatrix spgemmCscCusparse(const CusparseHandle &handle, const DeviceCscMatrix &a,
                                   const DeviceCscMatrix &b,
                                   CusparseSpgemmTimings *timings = nullptr);
 
-/// COO: rowIdx -> rowPtr (cusparseXcoo2csr), CSR routine, then rowPtr -> rowIdx
-/// (cusparseXcsr2coo). colIdx / vals are reused as they are.
+/// COO: rowIdx -> rowPtr, CSR routine, rowPtr -> rowIdx
+/// (cusparseXcoo2csr / Xcsr2coo); colIdx and vals are used as they are.
 DeviceCooMatrix spgemmCooCusparse(const CusparseHandle &handle, const DeviceCooMatrix &a,
                                   const DeviceCooMatrix &b,
                                   CusparseSpgemmTimings *timings = nullptr);

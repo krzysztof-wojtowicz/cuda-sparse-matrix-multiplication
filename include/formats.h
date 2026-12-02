@@ -1,12 +1,14 @@
 #pragma once
 
+// Host sparse matrix formats (SoA: one std::vector per field).
+// Indices are 0-based int, values are float.
+
 #include <cstddef>
 #include <vector>
 
-/// Holds sparse matrix in the COO format (coordinate list)
+/// COO (coordinate list): one (rowIdx, colIdx, val) entry per nonzero.
 /// https://en.wikipedia.org/wiki/Sparse_matrix#Coordinate_list_(COO)
-/// Stores a tuples (row, column, value) for each nonzero element in the matrix
-/// Entries are sorted first by rowIdx, then by colIdx
+/// Sorted by row, then column; no duplicates.
 struct CooMatrix {
     int rows = 0, cols = 0;
     std::vector<int> rowIdx, colIdx;
@@ -20,11 +22,10 @@ struct CooMatrix {
     CooMatrix(const int rows, const int cols) : rows(rows), cols(cols) {}
 };
 
-/// Holds sparse matrix in the CSR format (compressed sparse row)
+/// CSR (compressed sparse row): row i is entries rowPtr[i] .. rowPtr[i+1]-1
+/// of colIdx / vals; rowPtr has rows + 1 elements.
 /// https://en.wikipedia.org/wiki/Sparse_matrix#Compressed_sparse_row_(CSR,_CRS_or_Yale_format)
-/// Similar to COO, but compresses the rowIdx vector, entries are sorted by rowPtr, then by colIdx
-/// To extract a row we get: row_start = rowPtr[row], row_end = rowPtr[row + 1]
-/// rowPtr holds rows + 1 elements
+/// Column indices strictly increasing within a row.
 struct CsrMatrix {
     int rows = 0, cols = 0;
     std::vector<int> rowPtr, colIdx;
@@ -38,11 +39,10 @@ struct CsrMatrix {
     CsrMatrix(const int rows, const int cols) : rows(rows), cols(cols) {}
 };
 
-/// Holds sparse matrix in the CSC format (compressed sparse column)
+/// CSC (compressed sparse column): column j is entries colPtr[j] .. colPtr[j+1]-1
+/// of rowIdx / vals; colPtr has cols + 1 elements.
 /// https://en.wikipedia.org/wiki/Sparse_matrix#Compressed_sparse_column_(CSC_or_CCS)
-/// Works the same way as CSR, but for colIdx vector, entries are sorted by colPtr, then by rowIdx
-/// To extract a column we get: col_start = colPtr[col], col_end = colPtr[col + 1]
-/// colPtr holds cols + 1 elements
+/// Row indices strictly increasing within a column.
 struct CscMatrix {
     int rows = 0, cols = 0;
     std::vector<int> colPtr, rowIdx;

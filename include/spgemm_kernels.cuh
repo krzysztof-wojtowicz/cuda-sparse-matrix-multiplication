@@ -1,17 +1,15 @@
 #pragma once
 
-// GPU SpGEMM, C = A * B, one launcher per format.
-//   - A and B are on the GPU; C is allocated inside and returned in the same
-//     format, indices sorted in each row/column.
-//   - a.cols != b.rows -> std::invalid_argument.
-//   - Entries summing to exactly 0 are kept (as on the CPU and in cuSPARSE).
-//   - timings (optional): stage times are added to its fields. Timing adds
-//     synchronization, so pass nullptr when only the total matters.
+// GPU SpGEMM, C = A * B: one launcher per format. Every launcher:
+//   - takes A, B on the GPU, allocates and returns C in the same format, sorted,
+//   - throws std::invalid_argument if a.cols != b.rows,
+//   - keeps entries summing to exactly 0 (like the CPU version and cuSPARSE),
+//   - adds stage times to *timings if given (adds syncs: pass nullptr for total time).
 
 #include "cuda_utils.cuh"
 #include "device_formats.cuh"
 
-/// Per-stage times of one SpGEMM call in ms.
+/// Stage times in ms, accumulated (+=).
 struct SpgemmTimings {
     float conversionMs = 0.0f;  // COO <-> CSR (COO only)
     float upperBoundMs = 0.0f;  // products per row of C
@@ -29,6 +27,6 @@ DeviceCsrMatrix spgemmCsrGpu(const DeviceCsrMatrix &a, const DeviceCsrMatrix &b,
 DeviceCscMatrix spgemmCscGpu(const DeviceCscMatrix &a, const DeviceCscMatrix &b,
                              SpgemmTimings *timings = nullptr);
 
-/// COO: convert to CSR, the CSR algorithm, convert back.
+/// COO: via CSR (convert, multiply, convert back).
 DeviceCooMatrix spgemmCooGpu(const DeviceCooMatrix &a, const DeviceCooMatrix &b,
                              SpgemmTimings *timings = nullptr);
