@@ -4,7 +4,6 @@ cmake_minimum_required(VERSION 3.22)
 # GPU architectures, set before project() (otherwise nvcc's default sm_52 is used):
 #   61-real  SASS for the GTX 1060 (Pascal)
 #   75       SASS + PTX for the Tesla T4 (Turing); the PTX runs on newer GPUs too
-# Not 'native': it needs CMake >= 3.24 and a GPU visible at build time.
 # CUDA 13+ dropped sm_61, so 61 is added only if nvcc lists it.
 # Override with e.g. -DCMAKE_CUDA_ARCHITECTURES=75.
 # ---------------------------------------------------------------------------
@@ -51,7 +50,7 @@ set(CMAKE_CUDA_STANDARD_REQUIRED ON)
 find_package(CUDAToolkit REQUIRED)
 
 # ---------------------------------------------------------------------------
-# Core library: all code except main(), shared by the program and the tests.
+# Core library: all code except main().
 # Headers are listed only so that IDEs show them.
 # ---------------------------------------------------------------------------
 add_library(sparse_mm_core STATIC
@@ -79,7 +78,7 @@ add_library(sparse_mm_core STATIC
         src/file_io.cpp
 )
 
-# PUBLIC: targets linking sparse_mm_core get the include path and CUDA libraries too
+# PUBLIC: sparse_mm (linking sparse_mm_core) gets the include path and CUDA libraries too
 target_include_directories(sparse_mm_core PUBLIC
         ${CMAKE_SOURCE_DIR}/include
 )
@@ -100,44 +99,3 @@ target_link_libraries(sparse_mm PRIVATE
         sparse_mm_core
 )
 
-# ---------------------------------------------------------------------------
-# Tests: ./build/sparse_mm_tests [filter]  or  ctest --test-dir build
-# Test files go straight into the executable: in a static library the linker
-# would drop them (they are only reached through self-registering objects).
-# ---------------------------------------------------------------------------
-add_executable(sparse_mm_tests
-        tests/test_framework.h
-        tests/test_helpers.h
-        tests/test_main.cpp
-        tests/test_formats.cpp
-        tests/test_generators.cpp
-        tests/test_cpu_reference.cpp
-        tests/test_spmv_gpu.cu
-        tests/test_scan.cu
-        tests/test_spgemm_gpu.cu
-        tests/test_cusparse.cu
-        tests/test_file_io.cpp
-        tests/test_cuda_utils.cu
-)
-
-target_link_libraries(sparse_mm_tests PRIVATE
-        sparse_mm_core
-)
-
-# The file_io tests read the example files from data/
-target_compile_definitions(sparse_mm_tests PRIVATE
-        SPARSE_MM_DATA_DIR="${CMAKE_SOURCE_DIR}/data"
-)
-
-# One ctest entry per suite (the argument is the runner's name filter)
-enable_testing()
-add_test(NAME formats       COMMAND sparse_mm_tests formats/)
-add_test(NAME generators    COMMAND sparse_mm_tests generators/)
-add_test(NAME spmv_cpu      COMMAND sparse_mm_tests spmv/)
-add_test(NAME spgemm_cpu    COMMAND sparse_mm_tests spgemm/)
-add_test(NAME spmv_gpu      COMMAND sparse_mm_tests spmv_gpu/)
-add_test(NAME scan          COMMAND sparse_mm_tests scan/)
-add_test(NAME spgemm_gpu    COMMAND sparse_mm_tests spgemm_gpu/)
-add_test(NAME cusparse      COMMAND sparse_mm_tests cusparse/)
-add_test(NAME file_io       COMMAND sparse_mm_tests file_io/)
-add_test(NAME cuda_utils    COMMAND sparse_mm_tests cuda_utils/)

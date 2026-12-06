@@ -24,7 +24,7 @@
 
 namespace {
 
-// Max relative error vs the reference (same as in the tests).
+// Max relative error vs the reference.
 constexpr double kRelTol = 1e-4;
 
 // Elements below 1% of the largest |reference| are compared absolutely (see maxRelError).
