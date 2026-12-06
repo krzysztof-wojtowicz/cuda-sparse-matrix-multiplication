@@ -1,6 +1,6 @@
 // Tests for the cuSPARSE wrappers (cusparse_wrappers.cuh) vs the CPU reference.
-// cuSPARSE itself is trusted - this checks OUR side: descriptors built with the right
-// dimensions and arrays, the CSC transpose trick and the COO conversions.
+// cuSPARSE itself is trusted; this checks our side: descriptors, the CSC
+// transpose trick and the COO conversions.
 
 #include <vector>
 

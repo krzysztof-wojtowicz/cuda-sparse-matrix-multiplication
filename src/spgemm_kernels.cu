@@ -24,6 +24,7 @@ constexpr unsigned kFullWarpMask = 0xffffffffu;
 // Empty hash table slot; cudaMemset(0xFF) sets it (four 0xFF bytes = int -1).
 constexpr int kEmptyKey = -1;
 
+// Throws std::invalid_argument unless A * B is defined.
 void dimCheck(const int aCols, const int bRows) {
     if (aCols != bRows)
         throw std::invalid_argument("SpGEMM: a.cols has to be the same as b.rows.");
@@ -67,9 +68,9 @@ __global__ void upperBoundKernel(const CsrView a, const CsrView b, int *ub) {
 // 3. Accumulate - warp per row
 // ---------------------------------------------------------------------------
 
-// Adds v to column col (linear probing from col % size). A free slot always
-// exists: size >= distinct columns in the row. Atomics: lanes may hit the
-// same slot or column. Returns true if this call inserted col (counted once).
+// Adds v to column col (linear probing from col % size; size >= distinct columns,
+// so a free slot exists). Atomic: lanes may hit the same slot. Returns true if
+// this call inserted col.
 __device__ bool hashInsert(int *keys, float *vals, const int size, const int col, const float v) {
     int slot = col % size;
     while (true) {
@@ -115,10 +116,10 @@ __global__ void accumulateKernel(const CsrView a, const CsrView b, const int *of
 // 5. Sort - warp per row
 // ---------------------------------------------------------------------------
 // Row's table entries -> C, sorted by column. Warp per row.
-//   a) compaction: occupied slots moved to the front, 32 at a time;
-//      position = occupied lanes before this one (ballot + popc).
-//   b) rank sort: position = number of entries with a smaller column;
-//      O(len^2) per row, fine for typical row lengths of C.
+//   a) compaction: occupied slots moved to the front, 32 at a time
+//      (position = occupied lanes before this one: ballot + popc).
+//   b) rank sort: position = number of smaller columns. O(len^2) per row:
+//      cheap for short rows, dominant for dense ones (e.g. MC2 x MR2).
 __global__ void sortKernel(const int *off, int *keys, float *vals, const int rows,
                            const int *cRowPtr, int *cColIdx, float *cVals) {
     const int lane = static_cast<int>(threadIdx.x % kWarpSize);
@@ -130,8 +131,7 @@ __global__ void sortKernel(const int *off, int *keys, float *vals, const int row
     const int size = off[row + 1] - off[row];
     const unsigned lanesBefore = (1u << lane) - 1;
 
-    // a) writes never pass slots already read; __syncwarp orders the
-    // chunk's reads before its writes
+    // a) pos <= s: no unread slot is overwritten; __syncwarp orders reads before writes
     int written = 0;
     for (int chunk = 0; chunk < size; chunk += kWarpSize) {  // same trip count for all lanes
         const int s = chunk + lane;
@@ -201,7 +201,7 @@ DeviceCsrMatrix spgemmCsr(const CsrView a, const CsrView b, SpgemmTimings *timin
     };
     const int rows = a.rows;  // `rows == 0` checks avoid launching 0 blocks
 
-    // 1. upper bounds (off[rows] = 0, so the scan returns the total)
+    // 1. upper bounds; off[rows] = 0, so after the scan it holds the total table size
     DeviceBuffer<int> off(rows + 1);
     timed(stage(&SpgemmTimings::upperBoundMs), [&] {
         off.setZero();
@@ -261,8 +261,8 @@ DeviceCsrMatrix spgemmCsrGpu(const DeviceCsrMatrix &a, const DeviceCsrMatrix &b,
     return spgemmCsr(a.view(), b.view(), timings);
 }
 
-// C^T = B^T * A^T: CSC arrays of M are the CSR arrays of M^T, so the CSR
-// result for (B^T, A^T) is C in CSC. No copies.
+// C^T = B^T * A^T: CSC arrays of M are the CSR arrays of M^T, so the CSR result
+// for (B^T, A^T) is C in CSC, without copies.
 DeviceCscMatrix spgemmCscGpu(const DeviceCscMatrix &a, const DeviceCscMatrix &b,
                              SpgemmTimings *timings) {
     dimCheck(a.cols, b.rows);

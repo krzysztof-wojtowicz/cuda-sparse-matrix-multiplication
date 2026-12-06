@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <fstream>
 #include <limits>
+#include <stdexcept>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -16,6 +17,7 @@
 #include "conversions.h"
 #include "cpu_reference.h"
 #include "device_formats.cuh"
+#include "file_io.h"
 #include "generators.h"
 #include "spgemm_kernels.cuh"
 #include "spmv_kernels.cuh"
@@ -24,6 +26,9 @@ namespace {
 
 // Max relative error vs the reference (same as in the tests).
 constexpr double kRelTol = 1e-4;
+
+// Elements below 1% of the largest |reference| are compared absolutely (see maxRelError).
+constexpr double kAbsFloor = 1e-2;
 
 // Use at most 90% of free memory; the rest covers what is not counted
 // (cuSPARSE buffers, rowPtr/colPtr, fragmentation).
@@ -138,16 +143,25 @@ void downloadInto(const DeviceCscMatrix &d, CscMatrix &h) {
 // Correctness
 // ---------------------------------------------------------------------------
 
-/// max |a - b| / max(|a|, |b|), as in the tests; infinity on size mismatch or NaN.
+/// Max error of `a` vs the reference `b` (infinity on size mismatch or NaN):
+///   |a_i - b_i| / max(|a_i|, |b_i|, floor),   floor = kAbsFloor * max_j |b_j|.
+/// The floor makes the check absolute for elements much smaller than the largest:
+/// a signed sum that cancels to ~0 keeps a rounding error of ~eps * sum|terms|,
+/// so its relative error could be huge.
 double maxRelError(const std::vector<float> &a, const std::vector<float> &b) {
     constexpr double kInf = std::numeric_limits<double>::infinity();
     if (a.size() != b.size()) return kInf;
 
+    double maxAbs = 0.0;
+    for (const float v : b) maxAbs = std::max(maxAbs, static_cast<double>(std::fabs(v)));
+    const double floor = kAbsFloor * maxAbs;
+
     double worst = 0.0;
     for (size_t i = 0; i < a.size(); ++i) {
         if (a[i] == b[i]) continue;
-        const double diff = std::fabs(static_cast<double>(a[i]) - b[i]);
-        const double scale = std::max(std::fabs(a[i]), std::fabs(b[i]));
+        const double ai = a[i], bi = b[i];
+        const double diff = std::fabs(ai - bi);
+        const double scale = std::max({std::fabs(ai), std::fabs(bi), floor});
         const double err = diff / scale;
         if (std::isnan(err)) return kInf;
         worst = std::max(worst, err);
@@ -387,7 +401,8 @@ void benchmarkSpgemmFormat(const Format format, const HostMatrix &a, const HostM
                            CpuFn cpuFn, GpuFn gpuFn, CusparseFn cusparseFn,
                            const BenchConfig &cfg, const CusparseHandle &handle,
                            const double flops, std::vector<Row> &rows,
-                           std::vector<std::string> &stages, int &nnzC) {
+                           std::vector<std::string> &stages, int &nnzC,
+                           HostMatrix *result = nullptr) {
     const std::string fmt = formatName(format);
     char line[256];
 
@@ -432,6 +447,7 @@ void benchmarkSpgemmFormat(const Format format, const HostMatrix &a, const HostM
     ours.d2hMs = measure<GpuTimer>(cfg.reps, false, [&] { downloadInto(dOurC, ourC); }).mean;
     ours.relErr = sparseError(ourC, cfg.runCpu ? cpuC : libC);
     rows.push_back(ours);
+    if (result) *result = ourC;
 
     std::snprintf(line, sizeof line,
                   "    GPU %s       conversion %.3f | upper bound %.3f | scan %.3f | alloc %.3f"
@@ -447,23 +463,23 @@ void benchmarkSpgemmFormat(const Format format, const HostMatrix &a, const HostM
     stages.emplace_back(line);
 }
 
-} // namespace
-
 // ---------------------------------------------------------------------------
-// SpMV
+// Pipelines shared by generated matrices and matrices read from files
 // ---------------------------------------------------------------------------
 
-bool benchmarkSpmv(const BenchConfig &cfg, const CusparseHandle &handle) {
-    printHeader("SpMV", cfg);
-    if (!fitsInHostMemory(kHostBytesPerNnz * expectedNnz(cfg))) return true;
+/// Skipped = the data does not fit into memory or the number of SpGEMM products
+/// exceeds INT_MAX; nothing was computed.
+enum class Outcome { Ok, Failed, Skipped };
 
-    // 1. Host data
+/// SpMV y = A * x on given host data: conversions, CPU, cuSPARSE and our kernels
+/// in all formats, table. inputStage / inputMs: how the caller obtained A and x
+/// ("generate A + x" or "read A + x") and how long it took.
+/// yOut (optional): receives y of our GPU CSR vector kernel (written to a file).
+Outcome runSpmv(const CooMatrix &coo, const std::vector<float> &x, const char *inputStage,
+                const double inputMs, const BenchConfig &cfg, const CusparseHandle &handle,
+                std::vector<float> *yOut = nullptr) {
+    // 1. Host conversions
     CpuTimer timer;
-    timer.start();
-    const CooMatrix coo = generateA(cfg);
-    const std::vector<float> x = generateDenseVector(coo.cols, cfg.seed + 1);
-    const double generateMs = timer.stop();
-
     timer.start();
     const CsrMatrix csr = coo2csr(coo);
     const double toCsrMs = timer.stop();
@@ -472,14 +488,14 @@ bool benchmarkSpmv(const BenchConfig &cfg, const CusparseHandle &handle) {
     const double toCscMs = timer.stop();
 
     printMatrixInfo("A", coo);
-    std::printf("  host: generate A + x %.1f ms | coo2csr %.1f ms | coo2csc %.1f ms\n",
-                generateMs, toCsrMs, toCscMs);
+    std::printf("  host: %s %.1f ms | coo2csr %.1f ms | coo2csc %.1f ms\n", inputStage,
+                inputMs, toCsrMs, toCscMs);
 
     // GPU holds all three formats + x + y at once
     const double vectorBytes = sizeof(float) * (static_cast<double>(coo.cols) + coo.rows);
     if (!fitsInGpuMemory(static_cast<double>(coo.bytes() + csr.bytes() + csc.bytes()) +
                          vectorBytes))
-        return true;
+        return Outcome::Skipped;
 
     // 2 FLOPs per non-zero; traffic = A + x + y once (lower bound)
     const double flops = 2.0 * coo.nnz();
@@ -584,27 +600,21 @@ bool benchmarkSpmv(const BenchConfig &cfg, const CusparseHandle &handle) {
     runOurs("GPU COO", Format::Coo, h2dCoo, cooBytes, [&] { spmvCooGpu(dCoo, dX, dY); });
     runOurs("GPU CSC", Format::Csc, h2dCsc, cscBytes, [&] { spmvCscGpu(dCsc, dX, dY); });
 
-    return printTable(rows) == 0;
+    // Result for the output file: all variants passed, CSR vector is the general one
+    if (yOut) {
+        spmvCsrVectorGpu(dCsr, dX, dY);
+        dY.copyToHost(*yOut);
+    }
+    return printTable(rows) == 0 ? Outcome::Ok : Outcome::Failed;
 }
 
-// ---------------------------------------------------------------------------
-// SpGEMM
-// ---------------------------------------------------------------------------
-
-bool benchmarkSpgemm(const BenchConfig &cfg, const CusparseHandle &handle) {
-    printHeader("SpGEMM", cfg);
-    // A and B in three formats + results of one format
-    if (!fitsInHostMemory(2.0 * kHostBytesPerNnz * expectedNnz(cfg) +
-                          kHostBytesPerNnzC * nnzCBound(cfg)))
-        return true;
-
-    // 1. Host data
+/// SpGEMM C = A * B on given host data, like runSpmv.
+/// cOut (optional): receives C of our GPU COO pipeline (written to a file).
+Outcome runSpgemm(const CooMatrix &aCoo, const CooMatrix &bCoo, const char *inputStage,
+                  const double inputMs, const BenchConfig &cfg, const CusparseHandle &handle,
+                  CooMatrix *cOut = nullptr) {
+    // 1. Host conversions
     CpuTimer timer;
-    timer.start();
-    const CooMatrix aCoo = generateA(cfg);
-    const CooMatrix bCoo = generateB(cfg);
-    const double generateMs = timer.stop();
-
     timer.start();
     const CsrMatrix aCsr = coo2csr(aCoo);
     const CsrMatrix bCsr = coo2csr(bCoo);
@@ -616,8 +626,8 @@ bool benchmarkSpgemm(const BenchConfig &cfg, const CusparseHandle &handle) {
 
     printMatrixInfo("A", aCoo);
     printMatrixInfo("B", bCoo);
-    std::printf("  host: generate A + B %.1f ms | coo2csr %.1f ms | coo2csc %.1f ms\n",
-                generateMs, toCsrMs, toCscMs);
+    std::printf("  host: %s %.1f ms | coo2csr %.1f ms | coo2csc %.1f ms\n", inputStage,
+                inputMs, toCsrMs, toCscMs);
 
     const int64_t products = countProducts(aCsr, bCsr);
     std::printf("  products a_ik * b_kj: %lld\n", static_cast<long long>(products));
@@ -625,20 +635,21 @@ bool benchmarkSpgemm(const BenchConfig &cfg, const CusparseHandle &handle) {
     // hash table offsets are int
     if (products > INT_MAX) {
         std::printf("  SKIPPED: products exceed INT_MAX (int hash table offsets)\n");
-        return true;
+        return Outcome::Skipped;
     }
     // one format at a time on the GPU: largest inputs (COO) + per-product memory
     if (!fitsInGpuMemory(static_cast<double>(aCoo.bytes() + bCoo.bytes()) +
                          kSpgemmBytesPerProduct * static_cast<double>(products)))
-        return true;
+        return Outcome::Skipped;
 
     const double flops = 2.0 * static_cast<double>(products);
     std::vector<Row> rows;
     std::vector<std::string> stages;
     int nnzC = 0;
 
+    // our COO result is the one returned for the output file (same format as the file)
     benchmarkSpgemmFormat(Format::Coo, aCoo, bCoo, spgemmCoo, spgemmCooGpu, spgemmCooCusparse,
-                          cfg, handle, flops, rows, stages, nnzC);
+                          cfg, handle, flops, rows, stages, nnzC, cOut);
     benchmarkSpgemmFormat(Format::Csr, aCsr, bCsr, spgemmCsr, spgemmCsrGpu, spgemmCsrCusparse,
                           cfg, handle, flops, rows, stages, nnzC);
     benchmarkSpgemmFormat(Format::Csc, aCsc, bCsc, spgemmCsc, spgemmCscGpu, spgemmCscCusparse,
@@ -648,5 +659,117 @@ bool benchmarkSpgemm(const BenchConfig &cfg, const CusparseHandle &handle) {
     const int failures = printTable(rows);
     std::printf("  stages (one extra run with per-stage synchronization):\n");
     for (const std::string &s : stages) std::printf("%s\n", s.c_str());
-    return failures == 0;
+    return failures == 0 ? Outcome::Ok : Outcome::Failed;
+}
+
+/// "  wrote <path> (<what>, <ms> ms)", timed by the caller.
+void printWritten(const std::string &path, const char *what, const double ms) {
+    std::printf("  wrote %s (%s, %.1f ms)\n", path.c_str(), what, ms);
+}
+
+} // namespace
+
+// ---------------------------------------------------------------------------
+// Generated matrices
+// ---------------------------------------------------------------------------
+
+bool benchmarkSpmv(const BenchConfig &cfg, const CusparseHandle &handle) {
+    printHeader("SpMV", cfg);
+    // A in three formats
+    if (!fitsInHostMemory(kHostBytesPerNnz * expectedNnz(cfg))) return true;
+
+    CpuTimer timer;
+    timer.start();
+    const CooMatrix coo = generateA(cfg);
+    const std::vector<float> x = generateDenseVector(coo.cols, cfg.seed + 1);
+    const double generateMs = timer.stop();
+
+    // Skipped (too large) is not a failed check
+    return runSpmv(coo, x, "generate A + x", generateMs, cfg, handle) != Outcome::Failed;
+}
+
+bool benchmarkSpgemm(const BenchConfig &cfg, const CusparseHandle &handle) {
+    printHeader("SpGEMM", cfg);
+    // A and B in three formats + results of one format
+    if (!fitsInHostMemory(2.0 * kHostBytesPerNnz * expectedNnz(cfg) +
+                          kHostBytesPerNnzC * nnzCBound(cfg)))
+        return true;
+
+    CpuTimer timer;
+    timer.start();
+    const CooMatrix aCoo = generateA(cfg);
+    const CooMatrix bCoo = generateB(cfg);
+    const double generateMs = timer.stop();
+
+    return runSpgemm(aCoo, bCoo, "generate A + B", generateMs, cfg, handle) != Outcome::Failed;
+}
+
+// ---------------------------------------------------------------------------
+// Matrices read from files
+// ---------------------------------------------------------------------------
+
+bool benchmarkSpmvFiles(const FileJob &job, const BenchConfig &cfg,
+                        const CusparseHandle &handle) {
+    std::printf("\n==== SpMV | A = %s, x = %s ====\n", job.a.c_str(),
+                job.x.empty() ? "(generated)" : job.x.c_str());
+
+    CpuTimer timer;
+    timer.start();
+    const CooMatrix coo = readCooFile(job.a);
+    // no --x: random x, as for generated matrices
+    const std::vector<float> x =
+        job.x.empty() ? generateDenseVector(coo.cols, cfg.seed + 1) : readVectorFile(job.x);
+    const double readMs = timer.stop();
+
+    if (x.size() != static_cast<size_t>(coo.cols))
+        throw std::runtime_error("dimension mismatch: A is " + std::to_string(coo.rows) + " x " +
+                                 std::to_string(coo.cols) + ", x has " +
+                                 std::to_string(x.size()) + " elements");
+
+    std::vector<float> y;
+    const Outcome outcome = runSpmv(coo, x, "read A + x", readMs, cfg, handle,
+                                    job.out.empty() ? nullptr : &y);
+    if (outcome == Outcome::Skipped) return false;  // no result: an error in file mode
+    if (outcome == Outcome::Failed) {
+        // never write a result that disagrees with the reference
+        if (!job.out.empty()) std::printf("  NOT written: %s (failed checks)\n", job.out.c_str());
+        return false;
+    }
+    if (!job.out.empty()) {
+        timer.start();
+        writeVectorFile(job.out, y);
+        printWritten(job.out, "y = A * x from GPU CSR vector", timer.stop());
+    }
+    return true;
+}
+
+bool benchmarkSpgemmFiles(const FileJob &job, const BenchConfig &cfg,
+                          const CusparseHandle &handle) {
+    std::printf("\n==== SpGEMM | A = %s, B = %s ====\n", job.a.c_str(), job.b.c_str());
+
+    CpuTimer timer;
+    timer.start();
+    const CooMatrix aCoo = readCooFile(job.a);
+    const CooMatrix bCoo = readCooFile(job.b);
+    const double readMs = timer.stop();
+
+    if (aCoo.cols != bCoo.rows)
+        throw std::runtime_error("dimension mismatch: A is " + std::to_string(aCoo.rows) +
+                                 " x " + std::to_string(aCoo.cols) + ", B is " +
+                                 std::to_string(bCoo.rows) + " x " + std::to_string(bCoo.cols));
+
+    CooMatrix c(0, 0);
+    const Outcome outcome = runSpgemm(aCoo, bCoo, "read A + B", readMs, cfg, handle,
+                                      job.out.empty() ? nullptr : &c);
+    if (outcome == Outcome::Skipped) return false;
+    if (outcome == Outcome::Failed) {
+        if (!job.out.empty()) std::printf("  NOT written: %s (failed checks)\n", job.out.c_str());
+        return false;
+    }
+    if (!job.out.empty()) {
+        timer.start();
+        writeCooFile(job.out, c);
+        printWritten(job.out, "C = A * B from GPU COO", timer.stop());
+    }
+    return true;
 }

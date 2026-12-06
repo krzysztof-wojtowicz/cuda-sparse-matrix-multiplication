@@ -18,7 +18,8 @@ constexpr int kLogNumBanks = 5;
 
 __device__ int padded(const int i) { return i + (i >> kLogNumBanks); }
 
-// Block per tile, thread t handles elements t and t + 256. Elements past n are 0.
+// Exclusive scan of one tile in shared memory; tile sum -> blockSums[blockIdx.x].
+// Block per tile, thread t handles elements t and t + kBlockSize; elements past n count as 0.
 __global__ void blockScanKernel(int *data, int *blockSums, const int n) {
     __shared__ int x[kTileSize + (kTileSize >> kLogNumBanks)];
 
@@ -29,7 +30,7 @@ __global__ void blockScanKernel(int *data, int *blockSums, const int n) {
     x[padded(t)] = i0 < n ? data[i0] : 0;
     x[padded(t + kBlockSize)] = i1 < n ? data[i1] : 0;
 
-    // Up-sweep (step = 2^d): afterwards x[N-1] holds the tile sum.
+    // Up-sweep (step = 2^d): afterwards the root x[kTileSize - 1] holds the tile sum.
     for (int step = 1; step < kTileSize; step *= 2) {
         __syncthreads();
         const int k = t * 2 * step;
@@ -61,7 +62,7 @@ __global__ void blockScanKernel(int *data, int *blockSums, const int n) {
     if (i1 < n) data[i1] = x[padded(t + kBlockSize)];
 }
 
-// Adds the offset of tile b to its elements (same mapping as blockScanKernel).
+// Adds the offset of tile blockIdx.x to its elements (same mapping as blockScanKernel).
 __global__ void addBlockOffsetsKernel(int *data, const int *blockSums, const int n) {
     const int i0 = static_cast<int>(blockIdx.x) * kTileSize + static_cast<int>(threadIdx.x);
     const int i1 = i0 + kBlockSize;

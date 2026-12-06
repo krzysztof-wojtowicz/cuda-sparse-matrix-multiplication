@@ -58,8 +58,7 @@ void spmvCsc(const CscMatrix &a, const std::vector<float> &x, std::vector<float>
 // SpGEMM - Gustavson: C(i,:) = sum of A(i,k) * B(k,:) (CSC: per column).
 // Each output row is built in a dense accumulator:
 //   acc[c]   - partial sum for column c
-//   stamp[c] - i + 1 if column c was touched in row i, so nothing is ever
-//              cleared (+1 because stamp starts at 0)
+//   stamp[c] - i + 1 if column c was touched in row i (never cleared)
 //   touched  - touched columns, sorted before output (format invariant)
 // p / q: positions in the arrays; k / row / col: matrix indices.
 // ---------------------------------------------------------------------------

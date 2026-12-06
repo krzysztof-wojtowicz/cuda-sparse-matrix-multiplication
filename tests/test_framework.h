@@ -6,9 +6,8 @@
 //         CHECK(near(y, expected, 1e-5f));
 //     }
 //
-// TEST defines a function plus a static Registrar object. The Registrar's constructor
-// runs before main() and adds the function to the registry, so test_main.cpp just
-// loops over it - no central list of tests to edit.
+// TEST defines a function and a static Registrar that adds it to the registry
+// before main(), so there is no central list of tests to edit.
 // CHECK records a failure and continues, so one run reports every broken check.
 
 #include <algorithm>
@@ -25,8 +24,7 @@ struct TestCase {
     TestFn fn;
 };
 
-/// Global list of tests (function-local static: constructed on first use,
-/// so it does not matter in which order the test files are initialized).
+/// Global list of tests (function-local static: independent of file init order).
 inline std::vector<TestCase> &registry() {
     static std::vector<TestCase> tests;
     return tests;

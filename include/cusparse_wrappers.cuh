@@ -1,12 +1,11 @@
 #pragma once
 
-// cuSPARSE reference, run on the same device matrices as our
-// kernels. Descriptors only point at our arrays - nothing is copied.
+// cuSPARSE reference on the same device matrices as our kernels
+// (descriptors only point at our arrays, nothing is copied).
 //   CusparseHandle    - RAII cuSPARSE context
 //   CusparseSpmv      - y = A * x for CSR / COO / CSC (setup once, run() many times)
 //   spgemm*Cusparse   - C = A * B (the library has CSR only; CSC and COO map onto it)
-// Inputs are on the GPU, dimension mismatch throws std::invalid_argument,
-// work goes to the default stream.
+// Dimension mismatch throws std::invalid_argument; work goes to the default stream.
 
 #include <cstddef>
 
@@ -67,6 +66,8 @@ public:
 private:
     // Creates vector descriptors and workspace (mat_ is already set).
     void finishSetup(const DeviceBuffer<float> &x, DeviceBuffer<float> &y);
+    // Frees the descriptors that exist; safe to call more than once.
+    void destroyDescriptors();
 
     cusparseHandle_t handle_;
     cusparseConstSpMatDescr_t mat_ = nullptr;
@@ -98,7 +99,7 @@ DeviceCsrMatrix spgemmCsrCusparse(const CusparseHandle &handle, const DeviceCsrM
                                   const DeviceCsrMatrix &b,
                                   CusparseSpgemmTimings *timings = nullptr);
 
-/// CSC: C^T = B^T * A^T via CSR (CSC arrays of M = CSR arrays of M^T), no conversion.
+/// CSC: CSR routine on C^T = B^T * A^T (CSC arrays of M are the CSR arrays of M^T).
 DeviceCscMatrix spgemmCscCusparse(const CusparseHandle &handle, const DeviceCscMatrix &a,
                                   const DeviceCscMatrix &b,
                                   CusparseSpgemmTimings *timings = nullptr);

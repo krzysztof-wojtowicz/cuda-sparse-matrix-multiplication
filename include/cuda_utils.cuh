@@ -1,7 +1,8 @@
 #pragma once
 
 // General-purpose CUDA helpers:
-//   CUDA_CHECK, CUDA_CHECK_LAST, CUSPARSE_CHECK - error checking
+//   CudaError, CUDA_CHECK, CUDA_CHECK_LAST,
+//   CUSPARSE_CHECK                              - error checking (throw)
 //   GpuTimer, CpuTimer                          - timing in ms
 //   DeviceBuffer<T>                             - RAII device array
 //   printDeviceInfo                             - basic GPU parameters
@@ -9,6 +10,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <chrono>
+#include <stdexcept>
+#include <string>
 #include <vector>
 
 #include <cuda_runtime.h>
@@ -18,15 +21,31 @@
 // Error checking
 // ---------------------------------------------------------------------------
 
-// Wraps a CUDA runtime call: on error prints it with file:line and exits.
+// A failed CUDA / cuSPARSE call throws CudaError (not exit(), which would skip
+// destructors): the stack unwinds, RAII objects free their resources, and main()
+// prints the message. Destructors never use these macros (they must not throw).
+class CudaError : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
+
+namespace detail {
+// Throws "<api> error <name> at <file>:<line>: <description>".
+[[noreturn]] inline void throwGpuError(const char *api, const char *name, const char *description,
+                                       const char *file, const int line) {
+    throw CudaError(std::string(api) + " error " + name + " at " + file + ":" +
+                    std::to_string(line) + ": " + description);
+}
+} // namespace detail
+
+// Wraps a CUDA runtime call.
 #define CUDA_CHECK(call)                                                      \
     do {                                                                      \
-        cudaError_t err_ = (call);                                            \
+        const cudaError_t err_ = (call);                                      \
         if (err_ != cudaSuccess) {                                            \
-            std::fprintf(stderr, "CUDA error %s at %s:%d: %s\n",              \
-                         cudaGetErrorName(err_), __FILE__, __LINE__,          \
-                         cudaGetErrorString(err_));                           \
-            std::exit(EXIT_FAILURE);                                          \
+            detail::throwGpuError("CUDA", cudaGetErrorName(err_),             \
+                                  cudaGetErrorString(err_), __FILE__,         \
+                                  __LINE__);                                  \
         }                                                                     \
     } while (0)
 
@@ -37,12 +56,11 @@
 // Same as CUDA_CHECK, for cuSPARSE calls.
 #define CUSPARSE_CHECK(call)                                                  \
     do {                                                                      \
-        cusparseStatus_t st_ = (call);                                        \
+        const cusparseStatus_t st_ = (call);                                  \
         if (st_ != CUSPARSE_STATUS_SUCCESS) {                                 \
-            std::fprintf(stderr, "cuSPARSE error %d at %s:%d: %s\n",          \
-                         static_cast<int>(st_), __FILE__, __LINE__,           \
-                         cusparseGetErrorString(st_));                        \
-            std::exit(EXIT_FAILURE);                                          \
+            detail::throwGpuError("cuSPARSE", cusparseGetErrorName(st_),      \
+                                  cusparseGetErrorString(st_), __FILE__,      \
+                                  __LINE__);                                  \
         }                                                                     \
     } while (0)
 
@@ -50,18 +68,22 @@
 // Timers
 // ---------------------------------------------------------------------------
 
-// GPU time between start() and stop(), measured with CUDA events.
-// Events live in the stream, so they time the GPU work itself,
-// not just the asynchronous launch seen by a host clock.
+// GPU time between start() and stop(), measured with CUDA events: they time the
+// GPU work itself, not only the asynchronous launch a host clock would see.
 class GpuTimer {
 public:
     explicit GpuTimer(cudaStream_t stream = nullptr) : stream_(stream) {
         CUDA_CHECK(cudaEventCreate(&start_));
-        CUDA_CHECK(cudaEventCreate(&stop_));
+        // A throwing constructor skips the destructor: free the first event here.
+        const cudaError_t err = cudaEventCreate(&stop_);
+        if (err != cudaSuccess) {
+            cudaEventDestroy(start_);
+            CUDA_CHECK(err);
+        }
     }
 
     ~GpuTimer() {
-        // No CUDA_CHECK: a destructor should not exit the program.
+        // No CUDA_CHECK: a destructor must not throw.
         cudaEventDestroy(start_);
         cudaEventDestroy(stop_);
     }
@@ -105,7 +127,6 @@ private:
 // DeviceBuffer<T> - owning RAII wrapper for a device array
 // ---------------------------------------------------------------------------
 
-// Frees its memory in the destructor, so it cannot leak.
 // Move-only: a copy would cause a double cudaFree.
 template <typename T>
 class DeviceBuffer {

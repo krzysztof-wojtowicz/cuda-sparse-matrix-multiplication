@@ -7,7 +7,7 @@
 
 namespace {
 
-// Multiple of the warp size (only full warps); full occupancy at <= 32 registers/thread.
+// Multiple of the warp size.
 constexpr int kBlockSize = 256;
 constexpr int kWarpSize = 32;
 constexpr int kWarpsPerBlock = kBlockSize / kWarpSize;
@@ -64,8 +64,7 @@ __global__ void spmvCsrVectorKernel(const CsrView a, const float *x, float *y) {
         sum += a.vals[k] * x[a.colIdx[k]];
     }
 
-    // tree reduction (16, 8, 4, 2, 1): lane 0 ends with the full sum;
-    // no lane-dependent branch, so all lanes participate
+    // tree reduction (16, 8, 4, 2, 1), all lanes take part: lane 0 gets the sum
     for (int offset = kWarpSize / 2; offset > 0; offset /= 2) {
         sum += __shfl_down_sync(kFullWarpMask, sum, offset);
     }
@@ -92,9 +91,8 @@ __global__ void spmvCooKernel(const CooView a, const float *x, float *y) {
 // ---------------------------------------------------------------------------
 // CSC - thread per column, atomicAdd
 // ---------------------------------------------------------------------------
-// y[rowIdx[k]] += vals[k] * x[col]; x[col] read once (coalesced across the warp).
-// Weaknesses as in CSR scalar (uncoalesced loads, longest column). Columns add
-// into shared rows, hence atomicAdd; y must be zeroed first.
+// y[rowIdx[k]] += vals[k] * x[col]. Weaknesses as in CSR scalar; columns add
+// into shared rows, hence atomicAdd. y must be zeroed first.
 __global__ void spmvCscKernel(const CscView a, const float *x, float *y) {
     const int col = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
     if (col >= a.cols) return;  // last block is partial
@@ -133,7 +131,7 @@ void spmvCsrVectorGpu(const DeviceCsrMatrix &a, const DeviceBuffer<float> &x,
 
 void spmvCooGpu(const DeviceCooMatrix &a, const DeviceBuffer<float> &x, DeviceBuffer<float> &y) {
     dimCheck(a.rows, a.cols, x.size(), y.size());
-    if (a.rows == 0) return;  // a 0-block grid is an invalid launch
+    if (a.rows == 0) return;  // y is empty: nothing to compute
 
     y.setZero();  // the kernel accumulates into y with atomicAdd
     if (a.nnz() == 0) return;  // y = 0 is already the result
@@ -146,7 +144,7 @@ void spmvCooGpu(const DeviceCooMatrix &a, const DeviceBuffer<float> &x, DeviceBu
 
 void spmvCscGpu(const DeviceCscMatrix &a, const DeviceBuffer<float> &x, DeviceBuffer<float> &y) {
     dimCheck(a.rows, a.cols, x.size(), y.size());
-    if (a.rows == 0) return;  // a 0-block grid is an invalid launch
+    if (a.rows == 0) return;  // y is empty: nothing to compute
 
     y.setZero();  // the kernel accumulates into y with atomicAdd
     if (a.nnz() == 0) return;  // y = 0 is already the result (also covers cols == 0)

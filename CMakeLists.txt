@@ -1,25 +1,43 @@
 cmake_minimum_required(VERSION 3.22)
 
 # ---------------------------------------------------------------------------
-# Target GPU architecture
-# Must be set BEFORE project(): project(... CUDA) fills in nvcc's default
-# (sm_52) when the variable is undefined, so a check placed after it would
-# never fire. A value from the command line always wins, e.g.
-#   -DCMAKE_CUDA_ARCHITECTURES=75   (Tesla T4, Turing)
-#   -DCMAKE_CUDA_ARCHITECTURES=61   (GTX 1060, Pascal)
-# 'native' (auto-detect the installed GPU) exists only since CMake 3.24.
+# GPU architectures, set before project() (otherwise nvcc's default sm_52 is used):
+#   61-real  SASS for the GTX 1060 (Pascal)
+#   75       SASS + PTX for the Tesla T4 (Turing); the PTX runs on newer GPUs too
+# Not 'native': it needs CMake >= 3.24 and a GPU visible at build time.
+# CUDA 13+ dropped sm_61, so 61 is added only if nvcc lists it.
+# Override with e.g. -DCMAKE_CUDA_ARCHITECTURES=75.
 # ---------------------------------------------------------------------------
 if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
-    if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.24)
-        set(CMAKE_CUDA_ARCHITECTURES native)
+    # Same nvcc that project() will pick: -DCMAKE_CUDA_COMPILER, $CUDACXX, PATH
+    if(CMAKE_CUDA_COMPILER)
+        set(SPARSE_MM_NVCC "${CMAKE_CUDA_COMPILER}")
+    elseif(DEFINED ENV{CUDACXX})
+        set(SPARSE_MM_NVCC "$ENV{CUDACXX}")
     else()
-        message(FATAL_ERROR
-                "CMake < 3.24 cannot auto-detect the GPU. "
-                "Pass -DCMAKE_CUDA_ARCHITECTURES=<cc>, e.g. 75 for Tesla T4.")
+        find_program(SPARSE_MM_NVCC nvcc PATHS /usr/local/cuda/bin)
+    endif()
+
+    set(SPARSE_MM_GPU_CODES "")
+    if(SPARSE_MM_NVCC)
+        execute_process(COMMAND "${SPARSE_MM_NVCC}" --list-gpu-code
+                        OUTPUT_VARIABLE SPARSE_MM_GPU_CODES ERROR_QUIET)
+    endif()
+
+    # nvcc not found: keep 61 and let project() report the problem
+    if(SPARSE_MM_GPU_CODES STREQUAL "" OR SPARSE_MM_GPU_CODES MATCHES "sm_61")
+        set(CMAKE_CUDA_ARCHITECTURES "61-real;75")
+    else()
+        message(STATUS "nvcc does not support sm_61 (CUDA 13+?): building for sm_75 only")
+        set(CMAKE_CUDA_ARCHITECTURES "75")
     endif()
 endif()
 
 project(SparseMM LANGUAGES CXX CUDA)
+
+# nvcc 12.8+ warns that architectures below sm_75 are deprecated. Pascal is
+# still supported by CUDA 12.x and is our development GPU, so the warning is off.
+add_compile_options($<$<COMPILE_LANGUAGE:CUDA>:-Wno-deprecated-gpu-targets>)
 
 # ---------------------------------------------------------------------------
 # Language standards
@@ -33,9 +51,8 @@ set(CMAKE_CUDA_STANDARD_REQUIRED ON)
 find_package(CUDAToolkit REQUIRED)
 
 # ---------------------------------------------------------------------------
-# Core library: all project code except main(). Compiled once and linked into
-# both the application and the tests, so every source file is listed only here.
-# Headers are listed too, only so that IDEs show them as part of the project.
+# Core library: all code except main(), shared by the program and the tests.
+# Headers are listed only so that IDEs show them.
 # ---------------------------------------------------------------------------
 add_library(sparse_mm_core STATIC
         include/ide_support.cuh
@@ -58,9 +75,11 @@ add_library(sparse_mm_core STATIC
         src/cusparse_wrappers.cu
         include/benchmark.cuh
         src/benchmark.cu
+        include/file_io.h
+        src/file_io.cpp
 )
 
-# PUBLIC: anything linking sparse_mm_core also gets the include path and CUDA libraries
+# PUBLIC: targets linking sparse_mm_core get the include path and CUDA libraries too
 target_include_directories(sparse_mm_core PUBLIC
         ${CMAKE_SOURCE_DIR}/include
 )
@@ -83,9 +102,8 @@ target_link_libraries(sparse_mm PRIVATE
 
 # ---------------------------------------------------------------------------
 # Tests: ./build/sparse_mm_tests [filter]  or  ctest --test-dir build
-# Test files are compiled into the executable directly (not into a library):
-# the linker would drop them from a static library, because nothing references
-# them - they register themselves through static objects (see test_framework.h).
+# Test files go straight into the executable: in a static library the linker
+# would drop them (they are only reached through self-registering objects).
 # ---------------------------------------------------------------------------
 add_executable(sparse_mm_tests
         tests/test_framework.h
@@ -98,14 +116,20 @@ add_executable(sparse_mm_tests
         tests/test_scan.cu
         tests/test_spgemm_gpu.cu
         tests/test_cusparse.cu
+        tests/test_file_io.cpp
+        tests/test_cuda_utils.cu
 )
 
 target_link_libraries(sparse_mm_tests PRIVATE
         sparse_mm_core
 )
 
-# One ctest entry per suite (the argument is the runner's name filter),
-# so ctest output shows which module is broken
+# The file_io tests read the example files from data/
+target_compile_definitions(sparse_mm_tests PRIVATE
+        SPARSE_MM_DATA_DIR="${CMAKE_SOURCE_DIR}/data"
+)
+
+# One ctest entry per suite (the argument is the runner's name filter)
 enable_testing()
 add_test(NAME formats       COMMAND sparse_mm_tests formats/)
 add_test(NAME generators    COMMAND sparse_mm_tests generators/)
@@ -115,3 +139,5 @@ add_test(NAME spmv_gpu      COMMAND sparse_mm_tests spmv_gpu/)
 add_test(NAME scan          COMMAND sparse_mm_tests scan/)
 add_test(NAME spgemm_gpu    COMMAND sparse_mm_tests spgemm_gpu/)
 add_test(NAME cusparse      COMMAND sparse_mm_tests cusparse/)
+add_test(NAME file_io       COMMAND sparse_mm_tests file_io/)
+add_test(NAME cuda_utils    COMMAND sparse_mm_tests cuda_utils/)

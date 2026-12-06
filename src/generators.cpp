@@ -1,3 +1,5 @@
+// Random sparse matrices (directly in sorted COO) and vectors. See generators.h.
+
 #include "generators.h"
 
 #include <algorithm>
@@ -9,10 +11,10 @@
 
 namespace {
 
-// Value range for all generated data. Positive on purpose: with mixed signs sums can
-// cancel to ~0 and the relative-error check (GPU vs CPU) would report false failures.
+// Value range of generated data. Positive on purpose: with mixed signs sums can
+// cancel to ~0, where a relative error check reports false failures.
 constexpr float kGenMinValue = 0.1f;
-constexpr float kGenMaxValue = 1.0f;
+constexpr float kGenMaxValue = 2.5f;
 
 // Largest nnz that fits the int index type used by all formats
 constexpr int64_t kMaxNnz = INT_MAX;
@@ -23,7 +25,7 @@ constexpr double kReserveSigmas = 4.0;
 // mt19937_64: fast, good quality, deterministic for a seed on every platform
 using Rng = std::mt19937_64;
 
-/// Appends one COO entry; throws if nnz would overflow int (nnz is random, so it is checked here)
+/// Appends one COO entry; throws if nnz would overflow int.
 void appendEntry(CooMatrix &m, const int row, const int col, const float val) {
     if (static_cast<int64_t>(m.vals.size()) >= kMaxNnz) {
         throw std::invalid_argument("generator: nnz exceeds INT_MAX, use smaller matrix or density");
@@ -33,9 +35,8 @@ void appendEntry(CooMatrix &m, const int row, const int col, const float val) {
     m.vals.push_back(val);
 }
 
-/// Reserves COO arrays for the expected nnz, so push_back almost never reallocates.
-/// nnz is a sum of independent Bernoulli trials => std dev <= sqrt(E). Reserving
-/// E + 4 * sqrt(E) makes exceeding it very unlikely while wasting little memory.
+/// Reserves E + 4 * sqrt(E) entries (E = expected nnz, std dev <= sqrt(E)),
+/// so push_back almost never reallocates.
 void reserveExpected(CooMatrix &m, const double expectedNnz) {
     const double withMargin = expectedNnz + kReserveSigmas * std::sqrt(expectedNnz);
     const auto n = static_cast<size_t>(std::min(withMargin, static_cast<double>(kMaxNnz)));
@@ -115,7 +116,7 @@ CooMatrix generateBandedCoo(const int n, const int bandWidth, const double fill,
 
     // Row by row, left to right => sorted output; cost O(n * (2k + 1)), not O(n^2)
     for (int i = 0; i < n; ++i) {
-        // |i - j| <= k  <=>  i-k <= j <= i+k, clipped to [0, n-1]; i + k in int64 to avoid overflow
+        // i-k <= j <= i+k, clipped to [0, n-1]; i + k in int64 (overflow)
         const int colBegin = std::max(0, i - k);
         const int colEnd = static_cast<int>(std::min<int64_t>(n - 1, static_cast<int64_t>(i) + k));
         for (int j = colBegin; j <= colEnd; ++j) {

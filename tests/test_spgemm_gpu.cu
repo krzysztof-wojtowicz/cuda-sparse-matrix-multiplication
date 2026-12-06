@@ -12,7 +12,7 @@
 
 namespace {
 
-/// Upload -> GPU SpGEMM -> download, in all three formats, each compared with the CPU result.
+/// GPU SpGEMM in all three formats, each compared with the CPU result.
 void checkVsCpu(const CooMatrix &a, const CooMatrix &b) {
     const CooMatrix expected = spgemmCoo(a, b);
     checkMatrix(d2h(spgemmCsrGpu(h2d(coo2csr(a)), h2d(coo2csr(b)))), expected, kGpuTol);

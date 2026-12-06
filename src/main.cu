@@ -1,5 +1,8 @@
-// CLI: runs benchmarkSpmv / benchmarkSpgemm for every combination of the
-// listed parameter values (e.g. --density 1e-4,1e-3 is a density sweep).
+// CLI, two modes:
+//   generated: benchmarkSpmv / benchmarkSpgemm for every combination of the
+//              listed parameter values (e.g. --density 1e-4,1e-3 is a density sweep)
+//   file:      --a given: matrices / vectors read from files, result written
+//              with --out (benchmarkSpmvFiles / benchmarkSpgemmFiles)
 
 #include <climits>
 #include <cmath>
@@ -27,6 +30,14 @@ void printUsage(const char *prog) {
         "Usage: %s <spmv|spgemm> [options]\n"
         "\n"
         "Compares CPU, our GPU kernels and cuSPARSE for COO / CSR / CSC.\n"
+        "\n"
+        "File mode (input / output format: see README.md):\n"
+        "  --a FILE                matrix A (COO text file)\n"
+        "  --b FILE                spgemm: matrix B\n"
+        "  --x FILE                spmv: vector x (default: random x from --seed)\n"
+        "  --out FILE              write the result (A * B or A * x) to FILE\n"
+        "\n"
+        "Generated mode (when --a is not given).\n"
         "Options marked LIST take comma-separated values; every combination is run.\n"
         "\n"
         "  --matrix random|banded  matrix structure (default random)\n"
@@ -41,11 +52,17 @@ void printUsage(const char *prog) {
         "  --seed N                random seed (default 42)\n"
         "  --help                  this text\n"
         "\n"
+        "Options for both modes:\n"
+        "  --reps, --cpu-reps, --no-cpu, --seed (above)\n"
+        "\n"
         "Examples:\n"
+        "  %s spgemm --a data/MC2.csv --b data/MR2.csv --out results/MC2xMR2.csv\n"
+        "  %s spmv --a data/RND1.csv --x data/VEC999.csv --out results/RND1xVEC999.csv\n"
         "  %s spmv --n 100000 --density 1e-4,1e-3\n"
         "  %s spmv --matrix banded --n 1000000 --band 0,1,4,16\n"
         "  %s spgemm --n 10000 --density 1e-4,1e-3 --cpu-reps 1\n",
-        prog, kDefaultN, kDefaultDensity, kDefaultBand, kDefaultFill, prog, prog, prog);
+        prog, kDefaultN, kDefaultDensity, kDefaultBand, kDefaultFill, prog, prog, prog, prog,
+        prog);
 }
 
 /// "a,b,c" -> doubles. Throws std::invalid_argument.
@@ -102,6 +119,10 @@ struct Options {
     std::vector<int> n{kDefaultN}, rows, cols, band{kDefaultBand};
     std::vector<double> density{kDefaultDensity}, fill{kDefaultFill};
     BenchConfig common;  // reps, cpuReps, runCpu, seed for every configuration
+
+    FileJob files;                  // file mode when files.a is set
+    std::string generatorOption;    // last generated-mode option seen (for errors)
+    std::string spgemmOnly, spmvOnly;  // --b / --x seen
 };
 
 Options parseArgs(const int argc, char **argv) {
@@ -123,8 +144,23 @@ Options parseArgs(const int argc, char **argv) {
             return argv[++i];
         };
 
+        // options that describe generated matrices; rejected in file mode
+        if (arg == "--matrix" || arg == "--n" || arg == "--rows" || arg == "--cols" ||
+            arg == "--density" || arg == "--band" || arg == "--fill")
+            o.generatorOption = arg;
+
         if (arg == "--help" || arg == "-h") {
             o.help = true;
+        } else if (arg == "--a") {
+            o.files.a = value();
+        } else if (arg == "--b") {
+            o.files.b = value();
+            o.spgemmOnly = arg;
+        } else if (arg == "--x") {
+            o.files.x = value();
+            o.spmvOnly = arg;
+        } else if (arg == "--out") {
+            o.files.out = value();
         } else if (arg == "--matrix") {
             const std::string v = value();
             if (v == "random") o.kind = MatrixKind::Random;
@@ -159,6 +195,21 @@ Options parseArgs(const int argc, char **argv) {
             throw std::invalid_argument("unknown option '" + arg + "'");
         }
     }
+
+    if (o.help) return o;
+
+    // File mode consistency
+    const bool fileMode = !o.files.a.empty();
+    if (!fileMode && (!o.files.b.empty() || !o.files.x.empty() || !o.files.out.empty()))
+        throw std::invalid_argument("--b / --x / --out need --a (file mode)");
+    if (fileMode && !o.generatorOption.empty())
+        throw std::invalid_argument(o.generatorOption + ": not allowed with --a (file mode)");
+    if (o.op == "spmv" && !o.spgemmOnly.empty())
+        throw std::invalid_argument("--b: only for spgemm (spmv uses --x)");
+    if (o.op == "spgemm" && !o.spmvOnly.empty())
+        throw std::invalid_argument("--x: only for spmv (spgemm uses --b)");
+    if (fileMode && o.op == "spgemm" && o.files.b.empty())
+        throw std::invalid_argument("spgemm with --a also needs --b");
 
     if (o.kind == MatrixKind::Banded && (!o.rows.empty() || !o.cols.empty()))
         throw std::invalid_argument("--rows/--cols: banded matrices are square, use --n");
@@ -202,6 +253,62 @@ std::vector<BenchConfig> expand(const Options &o) {
 
 } // namespace
 
+/// Everything after argument parsing. Exceptions are caught in main(), after
+/// the RAII objects here (cuSPARSE handle, device buffers) have been released.
+int run(const Options &opt) {
+    printDeviceInfo();
+
+    // Context + cuSPARSE init (hundreds of ms) here, outside all measurements
+    CUDA_CHECK(cudaFree(nullptr));
+    const CusparseHandle handle;
+    const int v = handle.version();  // e.g. 12510 = 12.5.10
+    std::printf("  cuSPARSE: %d.%d.%d\n", v / 1000, (v % 1000) / 100, v % 100);
+    std::printf("Settings: GPU reps %d (+1 warm-up), CPU reps %s, seed %llu, tolerance 1e-4\n",
+                opt.common.reps,
+                opt.common.runCpu ? std::to_string(opt.common.cpuReps).c_str() : "skipped",
+                static_cast<unsigned long long>(opt.common.seed));
+
+    // File mode: one product
+    if (!opt.files.a.empty()) {
+        try {
+            const bool ok = opt.op == "spmv" ? benchmarkSpmvFiles(opt.files, opt.common, handle)
+                                             : benchmarkSpgemmFiles(opt.files, opt.common, handle);
+            return ok ? 0 : 1;
+        } catch (const std::exception &e) {
+            // bad file, dimension mismatch, ...: no result is written
+            std::fprintf(stderr, "error: %s\n", e.what());
+            return 1;
+        }
+    }
+
+    int failed = 0, skipped = 0;
+    const std::vector<BenchConfig> configs = expand(opt);
+    for (const BenchConfig &cfg : configs) {
+        try {
+            const bool ok = opt.op == "spmv" ? benchmarkSpmv(cfg, handle)
+                                             : benchmarkSpgemm(cfg, handle);
+            if (!ok) ++failed;
+        } catch (const std::invalid_argument &e) {
+            // e.g. generator: nnz > INT_MAX
+            std::printf("  SKIPPED: %s\n", e.what());
+            ++skipped;
+        } catch (const CudaError &e) {
+            // e.g. out of GPU memory: buffers are already freed, go on
+            std::printf("  SKIPPED: %s\n", e.what());
+            ++skipped;
+            // A "sticky" error (e.g. illegal address) breaks the context: the
+            // synchronize below throws and stops the sweep. A non-sticky one is
+            // cleared by cudaGetLastError().
+            cudaGetLastError();
+            CUDA_CHECK(cudaDeviceSynchronize());
+        }
+    }
+
+    std::printf("\n%zu configuration(s): %d with failed checks, %d skipped by errors\n",
+                configs.size(), failed, skipped);
+    return failed == 0 ? 0 : 1;
+}
+
 int main(const int argc, char **argv) {
     Options opt;
     try {
@@ -216,33 +323,12 @@ int main(const int argc, char **argv) {
         return 0;
     }
 
-    printDeviceInfo();
-
-    // Context + cuSPARSE init (hundreds of ms) here, outside all measurements
-    CUDA_CHECK(cudaFree(nullptr));
-    const CusparseHandle handle;
-    const int v = handle.version();  // e.g. 12510 = 12.5.10
-    std::printf("  cuSPARSE: %d.%d.%d\n", v / 1000, (v % 1000) / 100, v % 100);
-    std::printf("Settings: GPU reps %d (+1 warm-up), CPU reps %s, seed %llu, tolerance 1e-4\n",
-                opt.common.reps,
-                opt.common.runCpu ? std::to_string(opt.common.cpuReps).c_str() : "skipped",
-                static_cast<unsigned long long>(opt.common.seed));
-
-    int failed = 0, skipped = 0;
-    const std::vector<BenchConfig> configs = expand(opt);
-    for (const BenchConfig &cfg : configs) {
-        try {
-            const bool ok = opt.op == "spmv" ? benchmarkSpmv(cfg, handle)
-                                             : benchmarkSpgemm(cfg, handle);
-            if (!ok) ++failed;
-        } catch (const std::invalid_argument &e) {
-            // e.g. generator: nnz > INT_MAX
-            std::printf("  SKIPPED: %s\n", e.what());
-            ++skipped;
-        }
+    // Catch here: for an uncaught exception, stack unwinding (and so freeing
+    // GPU resources in destructors) is not guaranteed.
+    try {
+        return run(opt);
+    } catch (const std::exception &e) {
+        std::fprintf(stderr, "error: %s\n", e.what());
+        return 1;
     }
-
-    std::printf("\n%zu configuration(s): %d with failed checks, %d skipped by errors\n",
-                configs.size(), failed, skipped);
-    return failed == 0 ? 0 : 1;
 }

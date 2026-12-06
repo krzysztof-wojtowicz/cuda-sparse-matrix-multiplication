@@ -1,8 +1,7 @@
 #pragma once
 
-// GPU SpMV, y = A * x: one launcher per format / kernel variant
-// (kernels are private to spmv_kernels.cu). Every launcher:
-//   - takes A, x, y already on the GPU (no copies, no allocation of y),
+// GPU SpMV, y = A * x: one launcher per kernel variant. Every launcher:
+//   - takes A, x, y already on the GPU (no copies, no allocation),
 //   - throws std::invalid_argument unless x.size() == A.cols, y.size() == A.rows,
 //   - fully overwrites y (COO / CSC zero it themselves),
 //   - handles rows == 0 and nnz == 0,
@@ -27,5 +26,6 @@ void spmvCooGpu(const DeviceCooMatrix &a, const DeviceBuffer<float> &x,
                 DeviceBuffer<float> &y);
 
 /// CSC: thread per column, atomicAdd into y.
+/// Weaknesses of CSR scalar plus atomic contention on shared rows.
 void spmvCscGpu(const DeviceCscMatrix &a, const DeviceBuffer<float> &x,
                 DeviceBuffer<float> &y);

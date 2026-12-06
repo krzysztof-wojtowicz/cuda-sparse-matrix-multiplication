@@ -196,23 +196,35 @@ CusparseSpmv::CusparseSpmv(const CusparseHandle &handle, const DeviceCscMatrix &
 }
 
 void CusparseSpmv::finishSetup(const DeviceBuffer<float> &x, DeviceBuffer<float> &y) {
-    CUSPARSE_CHECK(cusparseCreateConstDnVec(&x_, static_cast<int64_t>(x.size()), x.data(),
-                                            kValueType));
-    CUSPARSE_CHECK(cusparseCreateDnVec(&y_, static_cast<int64_t>(y.size()), y.data(),
-                                       kValueType));
+    // Called from a constructor, whose throw skips the destructor: free here.
+    try {
+        CUSPARSE_CHECK(cusparseCreateConstDnVec(&x_, static_cast<int64_t>(x.size()), x.data(),
+                                                kValueType));
+        CUSPARSE_CHECK(cusparseCreateDnVec(&y_, static_cast<int64_t>(y.size()), y.data(),
+                                           kValueType));
 
-    // ALG_DEFAULT: the library picks the algorithm; the workspace may be 0 bytes.
-    size_t bytes = 0;
-    CUSPARSE_CHECK(cusparseSpMV_bufferSize(handle_, kNoTranspose, &kAlpha, mat_, x_, &kBeta, y_,
-                                           kValueType, CUSPARSE_SPMV_ALG_DEFAULT, &bytes));
-    workspace_.allocate(bytes);
+        // ALG_DEFAULT: the library picks the algorithm; the workspace may be 0 bytes.
+        size_t bytes = 0;
+        CUSPARSE_CHECK(cusparseSpMV_bufferSize(handle_, kNoTranspose, &kAlpha, mat_, x_, &kBeta,
+                                               y_, kValueType, CUSPARSE_SPMV_ALG_DEFAULT,
+                                               &bytes));
+        workspace_.allocate(bytes);
+    } catch (...) {
+        destroyDescriptors();
+        throw;
+    }
 }
 
-CusparseSpmv::~CusparseSpmv() {  // no checks: destructor
+void CusparseSpmv::destroyDescriptors() {  // no checks: also used by the destructor
     if (y_ != nullptr) cusparseDestroyDnVec(y_);
     if (x_ != nullptr) cusparseDestroyDnVec(x_);
     if (mat_ != nullptr) cusparseDestroySpMat(mat_);
+    y_ = nullptr;
+    x_ = nullptr;
+    mat_ = nullptr;
 }
+
+CusparseSpmv::~CusparseSpmv() { destroyDescriptors(); }
 
 void CusparseSpmv::run() {
     if (trivial_) {

@@ -12,9 +12,8 @@
 
 namespace {
 
-/// Runs one GPU SpMV launcher and returns y on the host. y starts filled with 99:
-/// the kernel must overwrite every element, so a missing zeroing before atomicAdd
-/// (COO, CSC) or an unwritten row (CSR) shows up as a failure.
+/// Runs one GPU SpMV launcher and returns y. y starts filled with 99, so a missing
+/// zeroing (COO, CSC) or an unwritten row (CSR) shows up as a failure.
 template <typename DeviceMatrix, typename Launcher>
 std::vector<float> runSpmv(Launcher launch, const DeviceMatrix &dA, const DeviceBuffer<float> &dX) {
     DeviceBuffer<float> dY;

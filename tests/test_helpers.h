@@ -15,7 +15,7 @@
 #include "test_framework.h"
 
 /// GPU vs CPU results differ only by summation order (atomics, warp reduction),
-/// so the relative error stays far below this;
+/// so the relative error stays far below this tolerance.
 constexpr float kGpuTol = 1e-4f;
 
 /// Builds a COO matrix from explicit arrays (test data written by hand)
