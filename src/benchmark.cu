@@ -215,20 +215,17 @@ struct Row {
     double setupMs = kNotApplicable;  // cuSPARSE SpMV only
     Stat compute;
     double d2hMs = kNotApplicable;
-    double flops = 0.0;
-    double bytes = 0.0;               // minimal memory traffic; 0 = no GB/s
     double relErr = std::numeric_limits<double>::quiet_NaN();  // NaN = not checked
     bool isReference = false;
 
-    Row(std::string name, const Format format, const Impl impl, const double flops,
-        const double bytes)
-        : name(std::move(name)), format(format), impl(impl), flops(flops), bytes(bytes) {}
+    Row(std::string name, const Format format, const Impl impl)
+        : name(std::move(name)), format(format), impl(impl) {}
 
     [[nodiscard]] bool failed() const {
         return !isReference && !std::isnan(relErr) && !(relErr <= kRelTol);
     }
 
-    /// H2D + setup + compute + D2H.
+    /// H2D + setup + compute + D2H (CPU rows: compute only).
     [[nodiscard]] double endToEndMs() const {
         double t = compute.mean;
         for (const double stage : {h2dMs, setupMs, d2hMs})
@@ -259,16 +256,17 @@ std::string checkCell(const Row &r) {
 }
 
 /// Prints rows grouped by format; returns the number of failed checks.
-/// speedup = CPU / compute time, e2e = CPU / endToEndMs() (CPU of the same format).
+/// e2e ms = endToEndMs(); speedup = CPU / compute time,
+/// speedup e2e = CPU / endToEndMs() (CPU of the same format).
 int printTable(std::vector<Row> rows) {
     std::stable_sort(rows.begin(), rows.end(), [](const Row &a, const Row &b) {
         if (a.format != b.format) return a.format < b.format;
         return a.impl < b.impl;
     });
 
-    std::printf("  %-16s %9s %9s %20s %9s %9s %8s %8s %8s %9s %6s\n", "implementation",
-                "H2D ms", "setup ms", "compute ms", "D2H ms", "GFLOP/s", "GB/s", "speedup",
-                "e2e", "rel err", "check");
+    std::printf("  %-16s %9s %9s %20s %9s %9s %8s %11s %9s %6s\n", "implementation", "H2D ms",
+                "setup ms", "compute ms", "D2H ms", "e2e ms", "speedup", "speedup e2e",
+                "rel err", "check");
 
     int failures = 0;
     for (const Row &r : rows) {
@@ -280,18 +278,15 @@ int printTable(std::vector<Row> rows) {
 
         const double ms = r.compute.mean;
         const std::string compute = cell(ms) + " +- " + cell(r.compute.stddev);
-        const double gflops = ms > 0.0 ? r.flops / (ms * 1e6) : kNotApplicable;
-        const double gbs = (ms > 0.0 && r.bytes > 0.0) ? r.bytes / (ms * 1e6) : kNotApplicable;
         const double speedup = hasBaseline ? cpu->compute.mean / ms : kNotApplicable;
         const double speedupE2e =
             hasBaseline ? cpu->compute.mean / r.endToEndMs() : kNotApplicable;
 
-        std::printf("  %-16s %9s %9s %20s %9s %9s %8s %8s %8s %9s %6s\n", r.name.c_str(),
+        std::printf("  %-16s %9s %9s %20s %9s %9s %8s %11s %9s %6s\n", r.name.c_str(),
                     cell(r.h2dMs).c_str(), cell(r.setupMs).c_str(), compute.c_str(),
-                    cell(r.d2hMs).c_str(), cell(gflops, "%.2f").c_str(),
-                    cell(gbs, "%.1f").c_str(), cell(speedup, "%.1fx").c_str(),
-                    cell(speedupE2e, "%.1fx").c_str(), errorCell(r).c_str(),
-                    checkCell(r).c_str());
+                    cell(r.d2hMs).c_str(), cell(r.endToEndMs()).c_str(),
+                    cell(speedup, "%.1fx").c_str(), cell(speedupE2e, "%.1fx").c_str(),
+                    errorCell(r).c_str(), checkCell(r).c_str());
         if (r.failed()) ++failures;
     }
     return failures;
@@ -400,7 +395,7 @@ template <typename HostMatrix, typename CpuFn, typename GpuFn, typename Cusparse
 void benchmarkSpgemmFormat(const Format format, const HostMatrix &a, const HostMatrix &b,
                            CpuFn cpuFn, GpuFn gpuFn, CusparseFn cusparseFn,
                            const BenchConfig &cfg, const CusparseHandle &handle,
-                           const double flops, std::vector<Row> &rows,
+                           std::vector<Row> &rows,
                            std::vector<std::string> &stages, int &nnzC,
                            HostMatrix *result = nullptr) {
     const std::string fmt = formatName(format);
@@ -409,7 +404,7 @@ void benchmarkSpgemmFormat(const Format format, const HostMatrix &a, const HostM
     // 1. CPU (reference)
     HostMatrix cpuC(0, 0);
     if (cfg.runCpu) {
-        Row cpu("CPU " + fmt, format, Impl::Cpu, flops, 0.0);
+        Row cpu("CPU " + fmt, format, Impl::Cpu);
         cpu.compute = measure<CpuTimer>(cfg.cpuReps, false, [&] { cpuC = cpuFn(a, b); });
         cpu.isReference = true;
         rows.push_back(cpu);
@@ -424,7 +419,7 @@ void benchmarkSpgemmFormat(const Format format, const HostMatrix &a, const HostM
                          }).mean;
 
     // 3. cuSPARSE: total time, then one extra run with stage times (they add syncs)
-    Row lib("cuSPARSE " + fmt, format, Impl::Cusparse, flops, 0.0);
+    Row lib("cuSPARSE " + fmt, format, Impl::Cusparse);
     lib.h2dMs = h2dMs;
     lib.compute = measure<GpuTimer>(cfg.reps, true,
                                     [&] { return cusparseFn(handle, dA, dB, nullptr); });
@@ -438,7 +433,7 @@ void benchmarkSpgemmFormat(const Format format, const HostMatrix &a, const HostM
     rows.push_back(lib);
 
     // 4. Ours, the same way
-    Row ours("GPU " + fmt, format, Impl::Gpu, flops, 0.0);
+    Row ours("GPU " + fmt, format, Impl::Gpu);
     ours.h2dMs = h2dMs;
     ours.compute = measure<GpuTimer>(cfg.reps, true, [&] { return gpuFn(dA, dB, nullptr); });
     SpgemmTimings ourStages;
@@ -497,28 +492,22 @@ Outcome runSpmv(const CooMatrix &coo, const std::vector<float> &x, const char *i
                          vectorBytes))
         return Outcome::Skipped;
 
-    // 2 FLOPs per non-zero; traffic = A + x + y once (lower bound)
-    const double flops = 2.0 * coo.nnz();
-    const double cooBytes = static_cast<double>(coo.bytes()) + vectorBytes;
-    const double csrBytes = static_cast<double>(csr.bytes()) + vectorBytes;
-    const double cscBytes = static_cast<double>(csc.bytes()) + vectorBytes;
-
     std::vector<Row> rows;
 
     // 2. CPU, CSR is the reference
     std::vector<float> yCpuCoo, yCpuCsr, yCpuCsc;
     if (cfg.runCpu) {
-        Row cpuCsr("CPU CSR", Format::Csr, Impl::Cpu, flops, csrBytes);
+        Row cpuCsr("CPU CSR", Format::Csr, Impl::Cpu);
         cpuCsr.compute =
             measure<CpuTimer>(cfg.cpuReps, false, [&] { spmvCsr(csr, x, yCpuCsr); });
         cpuCsr.isReference = true;
 
-        Row cpuCoo("CPU COO", Format::Coo, Impl::Cpu, flops, cooBytes);
+        Row cpuCoo("CPU COO", Format::Coo, Impl::Cpu);
         cpuCoo.compute =
             measure<CpuTimer>(cfg.cpuReps, false, [&] { spmvCoo(coo, x, yCpuCoo); });
         cpuCoo.relErr = maxRelError(yCpuCoo, yCpuCsr);
 
-        Row cpuCsc("CPU CSC", Format::Csc, Impl::Cpu, flops, cscBytes);
+        Row cpuCsc("CPU CSC", Format::Csc, Impl::Cpu);
         cpuCsc.compute =
             measure<CpuTimer>(cfg.cpuReps, false, [&] { spmvCsc(csc, x, yCpuCsc); });
         cpuCsc.relErr = maxRelError(yCpuCsc, yCpuCsr);
@@ -564,8 +553,8 @@ Outcome runSpmv(const CooMatrix &coo, const std::vector<float> &x, const char *i
 
     // 4. cuSPARSE: setup (host calls -> CpuTimer) and compute timed separately
     const auto runCusparse = [&](const char *name, const Format format, const double h2dMs,
-                                 const double bytes, const auto &dA) {
-        Row r(name, format, Impl::Cusparse, flops, bytes);
+                                 const auto &dA) {
+        Row r(name, format, Impl::Cusparse);
         r.h2dMs = h2dMs;
         r.d2hMs = d2hY;
         // non-movable object returned by value: OK with C++17 copy elision
@@ -578,14 +567,14 @@ Outcome runSpmv(const CooMatrix &coo, const std::vector<float> &x, const char *i
         checkY(r);
         rows.push_back(r);
     };
-    runCusparse("cuSPARSE CSR", Format::Csr, h2dCsr, csrBytes, dCsr);
-    runCusparse("cuSPARSE COO", Format::Coo, h2dCoo, cooBytes, dCoo);
-    runCusparse("cuSPARSE CSC", Format::Csc, h2dCsc, cscBytes, dCsc);
+    runCusparse("cuSPARSE CSR", Format::Csr, h2dCsr, dCsr);
+    runCusparse("cuSPARSE COO", Format::Coo, h2dCoo, dCoo);
+    runCusparse("cuSPARSE CSC", Format::Csc, h2dCsc, dCsc);
 
     // 5. Our kernels
     const auto runOurs = [&](const char *name, const Format format, const double h2dMs,
-                             const double bytes, const auto &launch) {
-        Row r(name, format, Impl::Gpu, flops, bytes);
+                             const auto &launch) {
+        Row r(name, format, Impl::Gpu);
         r.h2dMs = h2dMs;
         r.d2hMs = d2hY;
         poisonY();
@@ -593,12 +582,12 @@ Outcome runSpmv(const CooMatrix &coo, const std::vector<float> &x, const char *i
         checkY(r);
         rows.push_back(r);
     };
-    runOurs("GPU CSR scalar", Format::Csr, h2dCsr, csrBytes,
+    runOurs("GPU CSR scalar", Format::Csr, h2dCsr,
             [&] { spmvCsrScalarGpu(dCsr, dX, dY); });
-    runOurs("GPU CSR vector", Format::Csr, h2dCsr, csrBytes,
+    runOurs("GPU CSR vector", Format::Csr, h2dCsr,
             [&] { spmvCsrVectorGpu(dCsr, dX, dY); });
-    runOurs("GPU COO", Format::Coo, h2dCoo, cooBytes, [&] { spmvCooGpu(dCoo, dX, dY); });
-    runOurs("GPU CSC", Format::Csc, h2dCsc, cscBytes, [&] { spmvCscGpu(dCsc, dX, dY); });
+    runOurs("GPU COO", Format::Coo, h2dCoo, [&] { spmvCooGpu(dCoo, dX, dY); });
+    runOurs("GPU CSC", Format::Csc, h2dCsc, [&] { spmvCscGpu(dCsc, dX, dY); });
 
     // Result for the output file: all variants passed, CSR vector is the general one
     if (yOut) {
@@ -642,18 +631,17 @@ Outcome runSpgemm(const CooMatrix &aCoo, const CooMatrix &bCoo, const char *inpu
                          kSpgemmBytesPerProduct * static_cast<double>(products)))
         return Outcome::Skipped;
 
-    const double flops = 2.0 * static_cast<double>(products);
     std::vector<Row> rows;
     std::vector<std::string> stages;
     int nnzC = 0;
 
     // our COO result is the one returned for the output file (same format as the file)
     benchmarkSpgemmFormat(Format::Coo, aCoo, bCoo, spgemmCoo, spgemmCooGpu, spgemmCooCusparse,
-                          cfg, handle, flops, rows, stages, nnzC, cOut);
+                          cfg, handle, rows, stages, nnzC, cOut);
     benchmarkSpgemmFormat(Format::Csr, aCsr, bCsr, spgemmCsr, spgemmCsrGpu, spgemmCsrCusparse,
-                          cfg, handle, flops, rows, stages, nnzC);
+                          cfg, handle, rows, stages, nnzC);
     benchmarkSpgemmFormat(Format::Csc, aCsc, bCsc, spgemmCsc, spgemmCscGpu, spgemmCscCusparse,
-                          cfg, handle, flops, rows, stages, nnzC);
+                          cfg, handle, rows, stages, nnzC);
 
     std::printf("  nnz(C): %d\n", nnzC);
     const int failures = printTable(rows);

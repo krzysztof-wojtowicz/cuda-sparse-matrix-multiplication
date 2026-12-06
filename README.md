@@ -141,10 +141,9 @@ One row per implementation, grouped by format:
 | `H2D ms`, `D2H ms` | copies to / from the GPU |
 | `setup ms` | cuSPARSE SpMV: descriptors + workspace |
 | `compute ms` | mean ± standard deviation over the repetitions |
-| `GFLOP/s` | 2 · multiplications / compute time |
-| `GB/s` | SpMV: minimal memory traffic (A, x, y) / compute time |
+| `e2e ms` | end to end: H2D + setup + compute + D2H (CPU rows: compute) |
 | `speedup` | CPU time / compute time (same format) |
-| `e2e` | CPU time / (H2D + setup + compute + D2H) |
+| `speedup e2e` | CPU time / e2e time (same format) |
 | `rel err`, `check` | error vs the reference, `OK` if ≤ 1e-4 |
 
 For SpGEMM, the lines below the table split the GPU time into stages.
